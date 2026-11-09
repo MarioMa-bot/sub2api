@@ -90,6 +90,35 @@ Sub2API 的隐私脱敏功能可以在请求发送到上游 API 提供商之前�
 2. **警告（Warn）**：记录日志但不脱敏，请求正常发送
 3. **阻止（Block）**：检测到后直接拒绝请求
 
+### 规则层 × 智能层（L1 × L2）配合说明
+
+| | 规则层（L1） | 智能层（L2，可选） |
+|---|---|---|
+| 实现 | 进程内正则：内置规则 + 自定义规则 + 白名单 | Presidio 旁路服务（NER） |
+| 启用条件 | 打开「启用隐私脱敏」总开关 | 总开关 **且** 「智能检测」开关 **且** 配置了旁路地址 |
+| 扫描范围 | 整个 JSON 请求体 | 仅消息正文类字段（`content`、`text`、`system`、`prompt`、`input`、`instructions`、`query`），最多最近 32 KB |
+| 典型类型 | API_KEY、TOKEN、PASSWORD、EMAIL、PHONE、CREDIT_CARD、自定义 | PERSON、LOCATION、ORG（可选 NRP、DATE_TIME） |
+| 管理后台标注 | 蓝色「规则检测（L1）」 | 紫色「智能检测（L2）」+「可选旁路」 |
+| 日志来源 `source` | `rule` | `smart` |
+
+执行顺序与规则：
+
+1. **总开关同时控制两层。** 关闭「启用隐私脱敏」时两层都不运行，旁路不会被调用，请求原样转发，也不写脱敏日志。
+2. **L1 总是先运行。** 只要总开关打开，规则层就会对请求体做检测。
+3. **L2 在 L1 之后、可选。** 只有「智能检测」开关打开且旁路地址可用（管理后台填写或环境变量 `PRIVACY_MASKING_SMART_URL`）时才调用旁路；开关打开但地址为空时记为 `unconfigured` 并跳过。
+4. **重叠时 L1 优先。** 先确定 L1 的命中区间，再加入与任何 L1 命中都不重叠的 L2 命中；只要有一个字节重叠，L2 命中整体丢弃，保证 L1 识别出的密钥不会被 L2 区间截断而部分外泄。
+5. **旁路失败只跳过 L2。** 超时（默认 80 ms）、HTTP 非 200、连接失败或响应无法解析时，本次请求只是没有 L2 命中（`smart_status=degraded`），L1 的命中与动作照常生效：L1 命中「阻止」类型时请求仍返回 403。不会因为 L2 失败本身拒绝请求；但上游自身的错误、配置读取失败（503）等原有行为不变，并不是所有请求都会返回 200。
+6. **合并后按类型动作处理。** 每种类型的动作（脱敏 / 仅警告 / 阻止）对两层命中同样适用；任一层命中「阻止」类型都会在发往上游前拦截请求（403）。脱敏后的占位符在响应和 SSE 中照常恢复。
+
+日志中的来源字段（迁移 `253_privacy_masking_log_source.sql`，仍然只存元数据，不存原文）：
+
+- `detections`：`[{"kind":"API_KEY","source":"rule","count":1,"action":"mask"}, {"kind":"PERSON","source":"smart","count":2,"action":"mask"}]`，按「来源 + 类型」聚合；`kinds` / `actions` 仍是不区分来源的汇总，保持兼容。
+- `smart_status`：空 = 未启用智能检测；`ok` = 已调用旁路；`degraded` = 超时 / 出错已跳过 L2；`unconfigured` = 已启用但没有地址，已跳过 L2。
+- `value_samples[].source`：每个样本的来源（只有前缀和长度）。
+- 查询：`GET /api/v1/admin/privacy-masking/logs?source=rule|smart` 按来源过滤；`GET /api/v1/admin/privacy-masking/stats` 返回 `by_source`（各来源命中值数量）。迁移 253 之前的旧日志没有 `detections`，界面按「规则」显示，不计入 `by_source`。
+
+管理后台对应：规则配置页顶部的「配合说明」卡片；规则类卡片带蓝色「规则检测（L1）」标签；智能检测卡片带紫色「智能检测（L2）」与「可选旁路」标签，并单独显示旁路连接状态（与启用开关相互独立）；脱敏日志页新增「来源」列和来源筛选，命中徽章前缀「规则·」/「智能·」，L2 降级的请求会额外显示「智能层已降级（仅规则）」。
+
 ### 智能脱敏（Presidio 旁路，可选）/ Smart detection
 
 规则脱敏（L1，正则，进程内 CPU）之外，可以再开启 L2 智能检测：后端把请求中**消息正文类字段**（`content`、`text`、`system`、`prompt`、`input`、`instructions`、`query` 下的字符串）送到 Presidio 旁路服务，识别人名、地点、机构等实体，然后用与规则相同的 `{{KIND_hash}}` 占位符替换，并在响应 / SSE 中恢复。`model`、`role`、工具名等字段不会送检，也不会被改写。
@@ -101,7 +130,7 @@ Sub2API 的隐私脱敏功能可以在请求发送到上游 API 提供商之前�
 
 #### 降级行为
 
-- 旁路的每次调用都有**硬超时**（默认 80 ms，可配 10~5000 ms）。超时、连接失败、HTTP 非 200、响应无法解析、地址未配置时，本次请求**静默降级为仅规则脱敏**，请求照常转发，不会因 NER 失败返回错误。
+- 旁路的每次调用都有**硬超时**（默认 80 ms，可配 10~5000 ms）。超时、连接失败、HTTP 非 200、响应无法解析、地址未配置时，本次请求**只跳过智能层**：规则层（L1）的命中与动作照常生效（L1 命中「阻止」类型仍返回 403），不会因 NER 失败本身拒绝请求。
 - 降级时后端每 30 秒最多打一条 `smart detection unavailable, falling back to rules only` 警告日志。
 - 与规则脱敏不同：配置读取失败仍然按原逻辑返回 503（失败即阻断）；只有 NER 本身的失败才会降级。
 - 关闭「智能检测」开关时完全不调用旁路，行为与之前一致。
@@ -233,7 +262,7 @@ docker-compose logs backend | grep migration
 # 分页查询日志（page / page_size，page_size 最大 200）
 GET /api/v1/admin/privacy-masking/logs?page=1&page_size=20
 
-# 过滤：endpoint、kind、model（模糊）、user_id、api_key_id、group_id、blocked、start_time / end_time（RFC3339）
+# 过滤：endpoint、kind、source（rule / smart）、model（模糊）、user_id、api_key_id、group_id、blocked、start_time / end_time（RFC3339）
 GET /api/v1/admin/privacy-masking/logs?endpoint=/v1/messages&kind=API_KEY&blocked=true&start_time=2026-11-01T00:00:00Z
 
 # 按 API 接口聚合（可选 start_time / end_time）
@@ -369,6 +398,35 @@ For each type of sensitive data, configure one of three actions:
 2. **Warn**: Log but don't mask, request proceeds normally
 3. **Block**: Reject request immediately when detected
 
+### Rule layer × smart layer (L1 × L2)
+
+| | Rule layer (L1) | Smart layer (L2, optional) |
+|---|---|---|
+| Implementation | In-process regex: built-in rules + custom rules + allow list | Presidio sidecar (NER) |
+| Runs when | The master switch "Enable Privacy Masking" is on | Master switch **and** "Smart detection" switch are on **and** a sidecar URL is configured |
+| Scans | The whole JSON request body | Message text fields only (`content`, `text`, `system`, `prompt`, `input`, `instructions`, `query`), newest 32 KB |
+| Typical kinds | API_KEY, TOKEN, PASSWORD, EMAIL, PHONE, CREDIT_CARD, custom | PERSON, LOCATION, ORG (optional NRP, DATE_TIME) |
+| Admin UI label | Blue "Rule detection (L1)" | Violet "Smart detection (L2)" + "Optional sidecar" |
+| Log `source` | `rule` | `smart` |
+
+Order and rules:
+
+1. **The master switch gates both layers.** When Privacy Masking is disabled, neither layer runs, the sidecar is not called, requests are forwarded unchanged and no masking log is written.
+2. **L1 always runs first** whenever the master switch is on.
+3. **L2 runs after L1 and is optional.** The sidecar is called only when Smart detection is on and a URL is available (admin UI or env `PRIVACY_MASKING_SMART_URL`). Switch on but no URL is recorded as `unconfigured` and L2 is skipped.
+4. **L1 wins on overlap.** L1 spans are fixed first; an L2 hit is kept only if it overlaps no L1 hit. A single overlapping byte drops the whole L2 hit, so an L1-detected secret is never split by an L2 span and partially leaked.
+5. **A sidecar failure skips only L2.** On timeout (default 80 ms), non-200, connection error or bad response, the request simply has no L2 hits (`smart_status=degraded`). L1 hits and actions still apply: an L1 block-type hit still returns 403. A request is never rejected because of the L2 failure itself, but upstream errors, config load failures (503) and other existing behavior are unchanged. Not every request returns 200.
+6. **Per-kind actions apply after the merge.** mask / warn / block apply to hits from either layer; a block-type hit from either layer stops the request (403) before it reaches the upstream. Placeholders are restored in responses and SSE as before.
+
+Source fields in logs (migration `253_privacy_masking_log_source.sql`, still metadata only, never raw text):
+
+- `detections`: `[{{"kind":"API_KEY","source":"rule","count":1,"action":"mask"}}, {{"kind":"PERSON","source":"smart","count":2,"action":"mask"}}]`, aggregated per source + kind. `kinds` / `actions` remain the source-agnostic totals for compatibility.
+- `smart_status`: empty = smart detection off; `ok` = sidecar called; `degraded` = timeout/error, L2 skipped; `unconfigured` = enabled without a URL, L2 skipped.
+- `value_samples[].source`: source of each sample (prefix and length only).
+- Query: `GET /api/v1/admin/privacy-masking/logs?source=rule|smart` filters by source; `GET /api/v1/admin/privacy-masking/stats` returns `by_source` (values hit per source). Logs written before migration 253 have no `detections`; the UI shows them as Rule and they are not counted in `by_source`.
+
+Admin UI: a "How it works" card at the top of the Rules tab; rule cards carry a blue "Rule detection (L1)" badge; the smart card carries violet "Smart detection (L2)" and "Optional sidecar" badges plus a sidecar connection status shown separately from the enable switch; the Logs tab has a Source column and filter, hit badges are prefixed "Rule·" / "Smart·", and requests where L2 degraded show "Smart layer degraded (rules only)".
+
 ### Smart Detection (Presidio sidecar, optional)
 
 On top of rule masking (L1, regex, in-process), you can enable L2 smart detection. The backend sends strings under **message text fields** (`content`, `text`, `system`, `prompt`, `input`, `instructions`, `query`) to a Presidio sidecar. Detected person / location / organization entities are replaced with the same `{{KIND_hash}}` placeholders and restored in responses and SSE. Fields such as `model`, `role` or tool names are never sent or rewritten.
@@ -377,7 +435,7 @@ On top of rule masking (L1, regex, in-process), you can enable L2 smart detectio
 - Logs go to the same `privacy_masking_log` table with kinds such as `PERSON`. **Only kinds, counts and lengths are stored, never the text.**
 - When a rule hit and a smart hit overlap, the rule wins.
 
-**Degradation.** Every sidecar call has a hard timeout (default 80 ms, 10–5000 ms). On timeout, connection error, non-200, bad response or missing URL, that request silently falls back to rules-only and is forwarded normally. NER failures never fail a request. A warning is logged at most every 30 s. With the switch off, the sidecar is never called and behavior is unchanged.
+**Degradation.** Every sidecar call has a hard timeout (default 80 ms, 10–5000 ms). On timeout, connection error, non-200, bad response or missing URL, only L2 is skipped for that request: rule-layer (L1) hits and actions still apply (an L1 block still returns 403). A request is not rejected because of the NER failure itself. A warning is logged at most every 30 s. With the switch off, the sidecar is never called and behavior is unchanged.
 
 **Run locally with compose:**
 
@@ -456,7 +514,7 @@ All endpoints live under `/api/v1/admin/privacy-masking`, require an admin sessi
 # Paginated logs (page / page_size, page_size max 200)
 GET /api/v1/admin/privacy-masking/logs?page=1&page_size=20
 
-# Filters: endpoint, kind, model (substring), user_id, api_key_id, group_id, blocked, start_time / end_time (RFC3339)
+# Filters: endpoint, kind, source (rule / smart), model (substring), user_id, api_key_id, group_id, blocked, start_time / end_time (RFC3339)
 GET /api/v1/admin/privacy-masking/logs?endpoint=/v1/messages&kind=API_KEY&blocked=true&start_time=2026-11-01T00:00:00Z
 
 # Aggregated per API endpoint (optional start_time / end_time)
