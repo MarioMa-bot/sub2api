@@ -16,6 +16,27 @@ export default {
       hint: '关闭后所有脱敏规则停止工作，请求将直接转发；保存后立即生效',
     },
 
+    // 两层检测的名称
+    layers: {
+      rule: '规则',
+      smart: '智能',
+      ruleL1: '规则（L1）',
+      smartL2: '智能（L2）',
+      ruleBadge: '规则检测（L1）',
+      smartBadge: '智能检测（L2）',
+    },
+
+    // 规则层 × 智能层配合说明
+    cooperation: {
+      title: '配合说明：规则层（L1）× 智能层（L2）',
+      step1: '总开关同时控制两层：关闭「启用隐私脱敏」后，规则层和智能层都不运行，请求原样转发。',
+      step2: '规则层（L1）总是先运行：内置规则、自定义规则和白名单，处理密钥、令牌、邮箱、电话等格式化数据。',
+      step3: '智能层（L2）可选：仅当「智能检测」开关打开且配置了旁路地址时，才在 L1 之后调用 Presidio 旁路，只扫描消息正文类字段（content、text、system、prompt 等）。',
+      step4: '同一段文本两层都命中时，以规则层（L1）为准，L2 的重叠命中整体丢弃。',
+      step5: '旁路超时、返回错误或无法连接时只跳过 L2：L1 的命中与动作照常生效（包括阻止），请求不会因为 L2 失败本身被拒绝，上游自身的错误也照常返回。',
+      step6: '合并后按每种类型的动作处理（脱敏 / 仅警告 / 阻止），任一层命中「阻止」类型都会拦截请求；日志按来源分别标注「规则」或「智能」，只记录类型与数量。',
+    },
+
     // 基础配置
     basic: {
       title: '基础配置',
@@ -94,10 +115,19 @@ export default {
 
     // 智能检测（Presidio 旁路）
     smart: {
-      title: '智能检测 / Smart detection',
+      title: '智能检测 / Presidio（L2）',
       badge: '灰度',
+      optionalBadge: '可选旁路',
       description:
-        '在规则脱敏之外，调用 Presidio 旁路服务识别人名、地点、机构等实体，同样替换为占位符并在响应中恢复。仅扫描消息正文类字段，日志只记录类型与数量。',
+        '在规则层（L1）之后调用 Presidio 旁路服务识别人名、地点、机构等实体，同样替换为占位符并在响应中恢复；与 L1 重叠时以 L1 为准。仅扫描消息正文类字段，日志中标注为「智能」，只记录类型与数量。',
+      status: {
+        label: '旁路状态：',
+        unknown: '未检测',
+        ok: '已连接（{ms} ms）',
+        failed: '连接失败',
+        unconfigured: '未配置地址',
+        independent: '（连接状态与启用开关相互独立）',
+      },
       url: '旁路服务地址',
       urlHint: '留空时使用后端环境变量 PRIVACY_MASKING_SMART_URL；docker compose 默认地址为 http://privacy-ner:5002',
       check: '检测连接',
@@ -109,7 +139,7 @@ export default {
       minScore: '置信度阈值',
       minScoreHint: '0~1，低于阈值的实体不处理，默认 0.6',
       entities: '实体类型与动作',
-      fallbackHint: '旁路超时、出错或未部署时自动降级为仅规则脱敏，请求不会因此失败。',
+      fallbackHint: '旁路超时、出错或未部署时只跳过智能层：规则层（L1）的命中与动作照常生效（包括阻止），请求不会因智能层失败本身被拒绝。',
     },
 
     // 白名单
@@ -152,10 +182,13 @@ export default {
         blocked: '被阻止的请求',
         masked: '已脱敏的值',
         warned: '仅警告的值',
+        bySource: '按来源统计命中值：',
       },
       filters: {
         all: '全部',
         allEndpoints: '全部接口',
+        source: '来源',
+        allSources: '全部来源',
         endpoint: 'API 接口',
         kind: '类型',
         result: '结果',
@@ -167,6 +200,7 @@ export default {
         time: '时间',
         endpoint: '接口 / 模型',
         caller: '调用方',
+        source: '来源',
         kinds: '类型',
         count: '数量',
         action: '处理',
@@ -186,6 +220,10 @@ export default {
       status: {
         blocked: '已阻止',
         passed: '已通过',
+      },
+      smartStatus: {
+        degraded: '智能层已降级（仅规则）',
+        unconfigured: '智能层未配置（仅规则）',
       },
     },
 

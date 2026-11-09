@@ -122,11 +122,14 @@ export type { AuditLog, AuditLogQuery, AuditLogListResponse } from './audit'
 export type {
   PrivacyMaskingAction,
   PrivacyMaskingConfig,
+  PrivacyMaskingDetectionSummary,
   PrivacyMaskingEndpointSummary,
   PrivacyMaskingLog,
   PrivacyMaskingLogQuery,
   PrivacyMaskingRule,
   PrivacyMaskingSmartCheckResult,
+  PrivacyMaskingSmartStatus,
+  PrivacyMaskingSource,
   PrivacyMaskingStats
 } from './privacyMasking'
 export type { BalanceHistoryItem } from './users'

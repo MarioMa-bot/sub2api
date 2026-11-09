@@ -16,6 +16,27 @@ export default {
       hint: 'When disabled, all masking rules stop working and requests are forwarded directly. Changes apply immediately after saving.',
     },
 
+    // Names of the two detection layers
+    layers: {
+      rule: 'Rule',
+      smart: 'Smart',
+      ruleL1: 'Rule (L1)',
+      smartL2: 'Smart (L2)',
+      ruleBadge: 'Rule detection (L1)',
+      smartBadge: 'Smart detection (L2)',
+    },
+
+    // How the rule layer and the smart layer work together
+    cooperation: {
+      title: 'How it works: rule layer (L1) × smart layer (L2)',
+      step1: 'The master switch gates both layers: when Privacy Masking is disabled, neither layer runs and requests are forwarded unchanged.',
+      step2: 'The rule layer (L1) always runs first: built-in rules, custom rules and the allow list, covering keys, tokens, emails, phone numbers and other structured data.',
+      step3: 'The smart layer (L2) is optional: it calls the Presidio sidecar after L1 only when Smart detection is enabled and a sidecar URL is configured, and scans message text fields only (content, text, system, prompt, ...).',
+      step4: 'When both layers hit the same text, the rule layer (L1) wins and the overlapping L2 hit is dropped.',
+      step5: 'If the sidecar times out, returns an error or is unreachable, only L2 is skipped: L1 hits and actions still apply (including block). A request is never rejected because of the L2 failure itself, and normal upstream errors are still returned.',
+      step6: 'Per-type actions then apply (mask / warn / block); a block-type hit from either layer stops the request. Logs label each hit as Rule or Smart and keep kinds and counts only.',
+    },
+
     // Basic settings
     basic: {
       title: 'Basic Settings',
@@ -94,10 +115,19 @@ export default {
 
     // Smart detection (Presidio sidecar)
     smart: {
-      title: 'Smart detection / 智能检测',
+      title: 'Smart detection / Presidio (L2)',
       badge: 'Beta',
+      optionalBadge: 'Optional sidecar',
       description:
-        'In addition to rules, call the Presidio sidecar to detect person, location and organization entities. They are replaced with placeholders and restored in responses. Only message text fields are scanned; logs keep kinds and counts only.',
+        'After the rule layer (L1), call the Presidio sidecar to detect person, location and organization entities. They are replaced with placeholders and restored in responses; L1 wins on overlap. Only message text fields are scanned; logs label these hits as Smart and keep kinds and counts only.',
+      status: {
+        label: 'Sidecar status:',
+        unknown: 'Not checked',
+        ok: 'Connected ({ms} ms)',
+        failed: 'Connection failed',
+        unconfigured: 'No URL configured',
+        independent: '(connection status is independent of the enable switch)',
+      },
       url: 'Sidecar URL',
       urlHint: 'Leave empty to use the backend env var PRIVACY_MASKING_SMART_URL; docker compose default is http://privacy-ner:5002',
       check: 'Test connection',
@@ -109,7 +139,7 @@ export default {
       minScore: 'Score threshold',
       minScoreHint: '0-1, entities below the threshold are ignored, default 0.6',
       entities: 'Entity types and actions',
-      fallbackHint: 'If the sidecar times out, fails or is not deployed, masking silently falls back to rules only; requests never fail because of it.',
+      fallbackHint: 'If the sidecar times out, fails or is not deployed, only the smart layer is skipped: rule-layer (L1) hits and actions still apply (including block). A request is not rejected because of the smart-layer failure itself.',
     },
 
     // Allow list
@@ -152,10 +182,13 @@ export default {
         blocked: 'Blocked requests',
         masked: 'Values masked',
         warned: 'Values warned',
+        bySource: 'Values hit by source:',
       },
       filters: {
         all: 'All',
         allEndpoints: 'All endpoints',
+        source: 'Source',
+        allSources: 'All sources',
         endpoint: 'API endpoint',
         kind: 'Type',
         result: 'Result',
@@ -167,6 +200,7 @@ export default {
         time: 'Time',
         endpoint: 'Endpoint / Model',
         caller: 'Caller',
+        source: 'Source',
         kinds: 'Types',
         count: 'Count',
         action: 'Handling',
@@ -186,6 +220,10 @@ export default {
       status: {
         blocked: 'Blocked',
         passed: 'Passed',
+      },
+      smartStatus: {
+        degraded: 'Smart layer degraded (rules only)',
+        unconfigured: 'Smart layer not configured (rules only)',
       },
     },
 

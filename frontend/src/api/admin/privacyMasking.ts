@@ -32,8 +32,22 @@ export interface PrivacyMaskingConfig {
   updated_by_user_id?: number
 }
 
+/** 命中来源：rule = 规则层（L1），smart = 智能层（L2，Presidio 旁路） */
+export type PrivacyMaskingSource = 'rule' | 'smart'
+
+/** 智能层在该请求中的状态：'' 未启用；ok 已调用；degraded 超时/出错已跳过；unconfigured 未配置地址已跳过 */
+export type PrivacyMaskingSmartStatus = '' | 'ok' | 'degraded' | 'unconfigured'
+
+export interface PrivacyMaskingDetectionSummary {
+  kind: string
+  source: PrivacyMaskingSource
+  count: number
+  action: PrivacyMaskingAction
+}
+
 export interface PrivacyMaskingValueSample {
   kind: string
+  source?: PrivacyMaskingSource
   prefix: string
   length: number
 }
@@ -53,6 +67,8 @@ export interface PrivacyMaskingLog {
   blocked_count: number
   request_blocked: boolean
   value_samples?: PrivacyMaskingValueSample[]
+  detections?: PrivacyMaskingDetectionSummary[]
+  smart_status?: PrivacyMaskingSmartStatus
   endpoint?: string
   model?: string
   created_at: string
@@ -63,6 +79,7 @@ export interface PrivacyMaskingLogQuery {
   page_size?: number
   endpoint?: string
   kind?: string
+  source?: PrivacyMaskingSource
   model?: string
   user_id?: number
   api_key_id?: number
@@ -90,6 +107,7 @@ export interface PrivacyMaskingStats {
   masked_count: number
   warned_count: number
   by_kind: Record<string, number>
+  by_source?: Record<string, number>
 }
 
 export async function getConfig(): Promise<PrivacyMaskingConfig> {
