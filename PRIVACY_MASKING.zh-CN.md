@@ -420,7 +420,7 @@ Order and rules:
 
 Source fields in logs (migration `253_privacy_masking_log_source.sql`, still metadata only, never raw text):
 
-- `detections`: `[{{"kind":"API_KEY","source":"rule","count":1,"action":"mask"}}, {{"kind":"PERSON","source":"smart","count":2,"action":"mask"}}]`, aggregated per source + kind. `kinds` / `actions` remain the source-agnostic totals for compatibility.
+- `detections`: `[{"kind":"API_KEY","source":"rule","count":1,"action":"mask"}, {"kind":"PERSON","source":"smart","count":2,"action":"mask"}]`, aggregated per source + kind. `kinds` / `actions` remain the source-agnostic totals for compatibility.
 - `smart_status`: empty = smart detection off; `ok` = sidecar called; `degraded` = timeout/error, L2 skipped; `unconfigured` = enabled without a URL, L2 skipped.
 - `value_samples[].source`: source of each sample (prefix and length only).
 - Query: `GET /api/v1/admin/privacy-masking/logs?source=rule|smart` filters by source; `GET /api/v1/admin/privacy-masking/stats` returns `by_source` (values hit per source). Logs written before migration 253 have no `detections`; the UI shows them as Rule and they are not counted in `by_source`.
