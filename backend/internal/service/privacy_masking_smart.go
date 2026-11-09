@@ -242,19 +242,20 @@ func collectSmartSegments(body []byte) []smartSegment {
 	return segments
 }
 
-// detectSmart 调用旁路并把实体映射回原始请求体中的字节区间；任何失败都返回 nil（降级为仅规则）
-func (s *PrivacyMaskingService) detectSmart(ctx context.Context, cfg *PrivacyMaskingConfig, body []byte) []MaskingDetection {
-	if s.smart == nil || !cfg.SmartMaskingEnabled || len(cfg.SmartEntities) == 0 {
-		return nil
+// detectSmart 智能层（L2）：调用旁路并把实体映射回原始请求体中的字节区间。
+// 任何失败都只返回状态、不返回命中；调用方继续使用规则层（L1）的命中与动作，不会因 L2 失败本身拒绝请求。
+func (s *PrivacyMaskingService) detectSmart(ctx context.Context, cfg *PrivacyMaskingConfig, body []byte) ([]MaskingDetection, string) {
+	if !cfg.SmartMaskingEnabled {
+		return nil, SmartStatusOff
 	}
 	sidecarURL := ResolveSmartSidecarURL(cfg)
-	if sidecarURL == "" {
+	if s.smart == nil || sidecarURL == "" {
 		s.warnSmartDegraded(errors.New("sidecar url not configured"))
-		return nil
+		return nil, SmartStatusUnconfigured
 	}
 	segments := collectSmartSegments(body)
-	if len(segments) == 0 {
-		return nil
+	if len(segments) == 0 || len(cfg.SmartEntities) == 0 {
+		return nil, SmartStatusOK
 	}
 
 	var joined strings.Builder
@@ -287,7 +288,7 @@ func (s *PrivacyMaskingService) detectSmart(ctx context.Context, cfg *PrivacyMas
 	})
 	if err != nil {
 		s.warnSmartDegraded(err)
-		return nil
+		return nil, SmartStatusDegraded
 	}
 
 	segRunes := make(map[int][]rune)
@@ -322,7 +323,7 @@ func (s *PrivacyMaskingService) detectSmart(ctx context.Context, cfg *PrivacyMas
 		seen[dedupeKey] = true
 		detections = append(detections, findSmartOccurrences(body, segments[idx], PrivacyMaskingKind(kind), value, smartActionFor(cfg, PrivacyMaskingKind(kind)))...)
 	}
-	return detections
+	return detections, SmartStatusOK
 }
 
 func smartActionFor(cfg *PrivacyMaskingConfig, kind PrivacyMaskingKind) PrivacyMaskingAction {
@@ -349,7 +350,7 @@ func findSmartOccurrences(body []byte, seg smartSegment, kind PrivacyMaskingKind
 				continue
 			}
 			out = append(out, MaskingDetection{
-				Kind: kind, Value: encoded, Start: seg.rawStart + start, End: seg.rawStart + end, Action: action,
+				Source: PrivacyMaskingSourceSmart, Kind: kind, Value: encoded, Start: seg.rawStart + start, End: seg.rawStart + end, Action: action,
 			})
 		}
 	}

@@ -97,14 +97,18 @@ func (r *privacyMaskingRepository) InsertLog(ctx context.Context, log *service.P
 		}
 		samples = string(encoded)
 	}
+	detections, err := json.Marshal(nonNilDetections(log.Detections))
+	if err != nil {
+		return err
+	}
 	detectedAt := log.DetectedAt
 	if detectedAt.IsZero() {
 		detectedAt = time.Now()
 	}
 	err = r.db.QueryRowContext(ctx, `INSERT INTO privacy_masking_log
 (request_id, user_id, api_key_id, group_id, detected_at, kinds, actions, total_count, masked_count,
- warned_count, blocked_count, request_blocked, value_samples, endpoint, model)
-VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9, $10, $11, $12, $13::jsonb, $14, $15)
+ warned_count, blocked_count, request_blocked, value_samples, endpoint, model, detections, smart_status)
+VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9, $10, $11, $12, $13::jsonb, $14, $15, $16::jsonb, $17)
 RETURNING id, created_at`,
 		privacyNullString(truncateString(log.RequestID, 255)),
 		log.UserID,
@@ -121,6 +125,8 @@ RETURNING id, created_at`,
 		samples,
 		privacyNullString(truncateString(log.Endpoint, 255)),
 		privacyNullString(truncateString(log.Model, 255)),
+		string(detections),
+		truncateString(log.SmartStatus, 16),
 	).Scan(&log.ID, &log.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("insert privacy masking log: %w", err)
@@ -141,6 +147,9 @@ func buildPrivacyMaskingLogWhere(filter service.PrivacyMaskingLogFilter) (string
 	}
 	if v := strings.TrimSpace(filter.Kind); v != "" {
 		add("kinds ? $%d", strings.ToUpper(v))
+	}
+	if v := strings.ToLower(strings.TrimSpace(filter.Source)); v != "" {
+		add("detections @> jsonb_build_array(jsonb_build_object('source', $%d::text))", v)
 	}
 	if v := strings.TrimSpace(filter.Model); v != "" {
 		add("model ILIKE $%d", "%"+escapeLike(v)+"%")
@@ -187,7 +196,7 @@ func (r *privacyMaskingRepository) ListLogs(ctx context.Context, filter service.
 
 	query := fmt.Sprintf(`SELECT id, COALESCE(request_id, ''), user_id, api_key_id, group_id, detected_at, kinds, actions,
 total_count, masked_count, warned_count, blocked_count, request_blocked, value_samples,
-COALESCE(endpoint, ''), COALESCE(model, ''), created_at
+COALESCE(endpoint, ''), COALESCE(model, ''), created_at, detections, smart_status
 FROM privacy_masking_log WHERE %s ORDER BY detected_at DESC, id DESC LIMIT $%d OFFSET $%d`, where, len(args)+1, len(args)+2)
 	rows, err := r.db.QueryContext(ctx, query, append(args, pageSize, (page-1)*pageSize)...)
 	if err != nil {
@@ -202,10 +211,11 @@ FROM privacy_masking_log WHERE %s ORDER BY detected_at DESC, id DESC LIMIT $%d O
 			apiKeyID, groupID sql.NullInt64
 			kinds, actions    []byte
 			samples           []byte
+			detections        []byte
 		)
 		if err := rows.Scan(&item.ID, &item.RequestID, &item.UserID, &apiKeyID, &groupID, &item.DetectedAt,
 			&kinds, &actions, &item.TotalCount, &item.MaskedCount, &item.WarnedCount, &item.BlockedCount,
-			&item.RequestBlocked, &samples, &item.Endpoint, &item.Model, &item.CreatedAt); err != nil {
+			&item.RequestBlocked, &samples, &item.Endpoint, &item.Model, &item.CreatedAt, &detections, &item.SmartStatus); err != nil {
 			return nil, 0, err
 		}
 		if apiKeyID.Valid {
@@ -221,6 +231,8 @@ FROM privacy_masking_log WHERE %s ORDER BY detected_at DESC, id DESC LIMIT $%d O
 		if len(samples) > 0 {
 			_ = json.Unmarshal(samples, &item.ValueSamples)
 		}
+		item.Detections = []service.PrivacyMaskingDetectionSummary{}
+		_ = json.Unmarshal(detections, &item.Detections)
 		logs = append(logs, item)
 	}
 	return logs, total, rows.Err()
@@ -253,7 +265,7 @@ GROUP BY COALESCE(endpoint, '') ORDER BY COUNT(*) DESC, MAX(detected_at) DESC LI
 
 // GetStats 统计概览
 func (r *privacyMaskingRepository) GetStats(ctx context.Context, since time.Time) (*service.PrivacyMaskingStats, error) {
-	stats := &service.PrivacyMaskingStats{Since: since, ByKind: map[string]int64{}}
+	stats := &service.PrivacyMaskingStats{Since: since, ByKind: map[string]int64{}, BySource: map[string]int64{}}
 	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(*) FILTER (WHERE request_blocked),
 COALESCE(SUM(total_count), 0), COALESCE(SUM(masked_count), 0), COALESCE(SUM(warned_count), 0)
 FROM privacy_masking_log WHERE detected_at >= $1`, since.UTC()).Scan(
@@ -275,7 +287,27 @@ WHERE l.detected_at >= $1 GROUP BY k.key`, since.UTC())
 		}
 		stats.ByKind[kind] = count
 	}
-	return stats, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 按命中来源（rule / smart）汇总；迁移 253 之前的日志没有 detections，不计入
+	sourceRows, err := r.db.QueryContext(ctx, `SELECT d->>'source', COALESCE(SUM((d->>'count')::bigint), 0)
+FROM privacy_masking_log l, jsonb_array_elements(l.detections) AS d
+WHERE l.detected_at >= $1 GROUP BY d->>'source'`, since.UTC())
+	if err != nil {
+		return nil, fmt.Errorf("privacy masking stats by source: %w", err)
+	}
+	defer func() { _ = sourceRows.Close() }()
+	for sourceRows.Next() {
+		var source string
+		var count int64
+		if err := sourceRows.Scan(&source, &count); err != nil {
+			return nil, err
+		}
+		stats.BySource[source] = count
+	}
+	return stats, sourceRows.Err()
 }
 
 type privacyMaskingRowScanner interface {
@@ -367,6 +399,13 @@ func privacyNullString(s string) any {
 func nonNilStrings(v []string) []string {
 	if v == nil {
 		return []string{}
+	}
+	return v
+}
+
+func nonNilDetections(v []service.PrivacyMaskingDetectionSummary) []service.PrivacyMaskingDetectionSummary {
+	if v == nil {
+		return []service.PrivacyMaskingDetectionSummary{}
 	}
 	return v
 }

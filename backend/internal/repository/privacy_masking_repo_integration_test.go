@@ -13,12 +13,9 @@ import (
 
 func TestPrivacyMaskingRepository_ConfigAndLogs(t *testing.T) {
 	ctx := context.Background()
-	_, err := integrationDB.ExecContext(ctx, `TRUNCATE privacy_masking_log`)
-	require.NoError(t, err)
-	_, err = integrationDB.ExecContext(ctx, `UPDATE privacy_masking_config SET enabled = false, kind_actions = '{}', allow_list = '[]', custom_rules = '[]',
-    smart_masking_enabled = false, smart_sidecar_url = '', smart_timeout_ms = 80, smart_min_score = 0.6, smart_entities = '["PERSON","LOCATION","ORG"]'
-WHERE group_id IS NULL`)
-	require.NoError(t, err)
+	resetPrivacyMaskingFixtures(t, ctx)
+	// 测试会把配置改成 API_KEY=block 等值，结束后恢复迁移默认值，避免影响同一数据库上的其他测试
+	t.Cleanup(func() { resetPrivacyMaskingFixtures(t, context.Background()) })
 	repo := NewPrivacyMaskingRepository(integrationDB)
 
 	// 迁移插入的默认全局配置：关闭
@@ -64,7 +61,11 @@ WHERE group_id IS NULL`)
 		{UserID: 7, APIKeyID: &keyID, DetectedAt: now.Add(-time.Hour), Endpoint: "/v1/messages", Model: "claude-opus-4",
 			Kinds: map[string]int{"EMAIL": 1}, Actions: map[string]service.PrivacyMaskingAction{"EMAIL": "block"}, TotalCount: 1, BlockedCount: 1, RequestBlocked: true},
 		{UserID: 8, DetectedAt: now, Endpoint: "/v1/chat/completions", Model: "gpt-5",
-			Kinds: map[string]int{"API_KEY": 1, "EMAIL": 1}, Actions: map[string]service.PrivacyMaskingAction{"API_KEY": "mask", "EMAIL": "warn"}, TotalCount: 2, MaskedCount: 1, WarnedCount: 1},
+			Kinds: map[string]int{"API_KEY": 1, "EMAIL": 1}, Actions: map[string]service.PrivacyMaskingAction{"API_KEY": "mask", "EMAIL": "warn"}, TotalCount: 2, MaskedCount: 1, WarnedCount: 1,
+			SmartStatus: service.SmartStatusOK, Detections: []service.PrivacyMaskingDetectionSummary{
+				{Kind: "API_KEY", Source: service.PrivacyMaskingSourceRule, Count: 1, Action: "mask"},
+				{Kind: "EMAIL", Source: service.PrivacyMaskingSourceSmart, Count: 1, Action: "warn"},
+			}},
 	}
 	for _, e := range entries {
 		require.NoError(t, repo.InsertLog(ctx, e))
@@ -82,6 +83,14 @@ WHERE group_id IS NULL`)
 	require.Equal(t, int64(3), total)
 	require.Len(t, items, 2)
 	require.Equal(t, "/v1/chat/completions", items[0].Endpoint, "newest first")
+
+	items, total = list(service.PrivacyMaskingLogFilter{Source: "smart"})
+	require.Equal(t, int64(1), total)
+	require.Equal(t, service.SmartStatusOK, items[0].SmartStatus)
+	require.Len(t, items[0].Detections, 2)
+	require.Equal(t, service.PrivacyMaskingSourceSmart, items[0].Detections[1].Source)
+	_, total = list(service.PrivacyMaskingLogFilter{Source: "rule"})
+	require.Equal(t, int64(1), total)
 
 	items, total = list(service.PrivacyMaskingLogFilter{Endpoint: "/v1/messages"})
 	require.Equal(t, int64(2), total)
@@ -121,6 +130,19 @@ WHERE group_id IS NULL`)
 	require.NoError(t, err)
 	require.Equal(t, int64(3), stats.EventCount)
 	require.Equal(t, int64(1), stats.BlockedCount)
+	require.Equal(t, map[string]int64{"rule": 1, "smart": 1}, stats.BySource)
 	require.Equal(t, int64(3), stats.ByKind["API_KEY"])
 	require.Equal(t, int64(2), stats.ByKind["EMAIL"])
+}
+
+// resetPrivacyMaskingFixtures 把全局配置恢复为迁移默认值（关闭、无规则覆盖），并清空日志表
+func resetPrivacyMaskingFixtures(t *testing.T, ctx context.Context) {
+	t.Helper()
+	_, err := integrationDB.ExecContext(ctx, `TRUNCATE privacy_masking_log`)
+	require.NoError(t, err)
+	_, err = integrationDB.ExecContext(ctx, `UPDATE privacy_masking_config SET enabled = false, mask_secrets = true, mask_personal = false,
+    masked_kinds = '{}', kind_actions = '{}', allow_list = '[]', custom_rules = '[]', updated_by_user_id = NULL,
+    smart_masking_enabled = false, smart_sidecar_url = '', smart_timeout_ms = 80, smart_min_score = 0.6, smart_entities = '["PERSON","LOCATION","ORG"]'
+WHERE group_id IS NULL`)
+	require.NoError(t, err)
 }

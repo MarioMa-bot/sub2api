@@ -95,6 +95,13 @@ func (h *PrivacyMaskingHandler) ListLogs(c *gin.Context) {
 			*p.dest = &id
 		}
 	}
+	switch source := strings.ToLower(strings.TrimSpace(c.Query("source"))); source {
+	case "", string(service.PrivacyMaskingSourceRule), string(service.PrivacyMaskingSourceSmart):
+		filter.Source = source
+	default:
+		response.BadRequest(c, "Invalid source, expect rule or smart")
+		return
+	}
 	if v := strings.TrimSpace(c.Query("blocked")); v != "" {
 		blocked, err := strconv.ParseBool(v)
 		if err != nil {

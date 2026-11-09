@@ -51,6 +51,22 @@ const (
 	KindCustom     PrivacyMaskingKind = "CUSTOM"
 )
 
+// PrivacyMaskingSource 命中来源：规则层（L1）或智能层（L2，Presidio 旁路）
+type PrivacyMaskingSource string
+
+const (
+	PrivacyMaskingSourceRule  PrivacyMaskingSource = "rule"
+	PrivacyMaskingSourceSmart PrivacyMaskingSource = "smart"
+)
+
+// 智能层在单次请求中的状态（写入日志，便于区分「没命中」和「没跑成」）
+const (
+	SmartStatusOff          = ""             // 未启用智能检测
+	SmartStatusOK           = "ok"           // 已调用旁路（或没有需要扫描的正文）
+	SmartStatusDegraded     = "degraded"     // 超时 / 出错 / 连接失败，已跳过智能层
+	SmartStatusUnconfigured = "unconfigured" // 已启用但未配置旁路地址，已跳过智能层
+)
+
 // privacyMaskingKindPattern 类型名必须能被占位符正则 {{KIND_hash}} 识别
 var privacyMaskingKindPattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,31}$`)
 
@@ -101,16 +117,28 @@ type PrivacyMaskingLog struct {
 	BlockedCount   int                             `json:"blocked_count"`
 	RequestBlocked bool                            `json:"request_blocked"`
 	ValueSamples   []PrivacyMaskingValueSample     `json:"value_samples,omitempty"`
-	Endpoint       string                          `json:"endpoint,omitempty"`
-	Model          string                          `json:"model,omitempty"`
-	CreatedAt      time.Time                       `json:"created_at"`
+	// Detections 每种类型分别由哪一层命中；Kinds/Actions 是不区分来源的汇总
+	Detections  []PrivacyMaskingDetectionSummary `json:"detections"`
+	SmartStatus string                           `json:"smart_status,omitempty"`
+	Endpoint    string                           `json:"endpoint,omitempty"`
+	Model       string                           `json:"model,omitempty"`
+	CreatedAt   time.Time                        `json:"created_at"`
 }
 
 // PrivacyMaskingValueSample 值的示例（不存储完整值）
 type PrivacyMaskingValueSample struct {
-	Kind   PrivacyMaskingKind `json:"kind"`
-	Prefix string             `json:"prefix"` // 前几个字符，仅对带公开前缀的类型保留
-	Length int                `json:"length"`
+	Kind   PrivacyMaskingKind   `json:"kind"`
+	Source PrivacyMaskingSource `json:"source,omitempty"`
+	Prefix string               `json:"prefix"` // 前几个字符，仅对带公开前缀的类型保留
+	Length int                  `json:"length"`
+}
+
+// PrivacyMaskingDetectionSummary 按「类型 + 来源」聚合的命中数（仅元数据）
+type PrivacyMaskingDetectionSummary struct {
+	Kind   string               `json:"kind"`
+	Source PrivacyMaskingSource `json:"source"`
+	Count  int                  `json:"count"`
+	Action PrivacyMaskingAction `json:"action"`
 }
 
 // PrivacyMaskingLogFilter 管理后台日志查询条件
@@ -119,6 +147,7 @@ type PrivacyMaskingLogFilter struct {
 	PageSize  int
 	Endpoint  string
 	Kind      string
+	Source    string
 	Model     string
 	UserID    *int64
 	APIKeyID  *int64
@@ -148,6 +177,7 @@ type PrivacyMaskingStats struct {
 	MaskedCount   int64            `json:"masked_count"`
 	WarnedCount   int64            `json:"warned_count"`
 	ByKind        map[string]int64 `json:"by_kind"`
+	BySource      map[string]int64 `json:"by_source"`
 }
 
 // PrivacyMaskingStore 脱敏配置与日志的持久化接口（由 repository 实现）
@@ -195,6 +225,7 @@ type maskingRule struct {
 
 // MaskingDetection 检测结果
 type MaskingDetection struct {
+	Source PrivacyMaskingSource
 	Kind   PrivacyMaskingKind
 	Value  string
 	Start  int
@@ -213,6 +244,7 @@ type MaskingResult struct {
 	BlockedCount int
 	// Placeholders 占位符 -> 原始值，仅在本次请求生命周期内存在于内存中
 	Placeholders map[string]string
+	SmartStatus  string
 }
 
 // NewPrivacyMaskingService 创建脱敏服务
@@ -411,7 +443,7 @@ func (s *PrivacyMaskingService) Mask(ctx context.Context, text string) (*Masking
 	if !cfg.Enabled {
 		return &MaskingResult{Masked: text}, nil
 	}
-	return s.buildMaskingResult(text, detectWithRules(cfg, rules, text)), nil
+	return s.buildMaskingResult(text, detectWithRules(cfg, rules, text), nil), nil
 }
 
 func detectWithRules(cfg *PrivacyMaskingConfig, rules []*maskingRule, text string) []MaskingDetection {
@@ -431,20 +463,43 @@ func detectWithRules(cfg *PrivacyMaskingConfig, rules []*maskingRule, text strin
 				continue
 			}
 			detections = append(detections, MaskingDetection{
-				Kind: rule.Kind, Value: value, Start: start, End: end, Action: rule.Action,
+				Source: PrivacyMaskingSourceRule, Kind: rule.Kind, Value: value, Start: start, End: end, Action: rule.Action,
 			})
 		}
 	}
 	return detections
 }
 
-// buildMaskingResult 合并、去重并应用检测结果；规则命中排在智能命中之前，重叠时优先保留规则结果
-func (s *PrivacyMaskingService) buildMaskingResult(text string, detections []MaskingDetection) *MaskingResult {
-	result := &MaskingResult{Masked: text, Detections: dedupeDetections(detections)}
+// buildMaskingResult 合并两层结果并应用；规则层（L1）命中的区间优先，见 mergeLayerDetections
+func (s *PrivacyMaskingService) buildMaskingResult(text string, ruleHits, smartHits []MaskingDetection) *MaskingResult {
+	result := &MaskingResult{Masked: text, Detections: mergeLayerDetections(ruleHits, smartHits)}
 	if len(result.Detections) > 0 {
 		result.Masked = s.applyMasking(text, result)
 	}
 	return result
+}
+
+// mergeLayerDetections 先确定规则层（L1）的命中，再加入与任何 L1 命中都不重叠的智能层（L2）命中。
+// 只要和 L1 有一个字节重叠，L2 命中整体丢弃，保证规则识别出的密钥不会被 L2 的区间截断而部分外泄。
+func mergeLayerDetections(ruleHits, smartHits []MaskingDetection) []MaskingDetection {
+	kept := dedupeDetections(ruleHits)
+	if len(smartHits) == 0 {
+		return kept
+	}
+	// 先剔除与 L1 重叠的 L2 命中，再在剩余 L2 命中之间去重，避免被丢弃的 L2 命中挤掉其他合法命中
+	remaining := make([]MaskingDetection, 0, len(smartHits))
+	for _, det := range smartHits {
+		// kept 按 Start 升序且互不重叠：找第一个 End > det.Start 的 L1 命中，判断是否与 det 相交
+		i := sort.Search(len(kept), func(i int) bool { return kept[i].End > det.Start })
+		if i < len(kept) && kept[i].Start < det.End {
+			continue
+		}
+		remaining = append(remaining, det)
+	}
+	merged := append(make([]MaskingDetection, 0, len(kept)+len(remaining)), kept...)
+	merged = append(merged, dedupeDetections(remaining)...)
+	sort.SliceStable(merged, func(i, j int) bool { return merged[i].Start < merged[j].Start })
+	return merged
 }
 
 // dedupeDetections 去掉重叠的命中：多条规则命中同一片段时只保留最先出现、最长的一条，
@@ -534,7 +589,15 @@ func isAllowedValue(cfg *PrivacyMaskingConfig, value string) bool {
 }
 
 // MaskJSON 对 JSON 进行脱敏；脱敏后不再是合法 JSON 时返回错误（失败即阻断，绝不放行原文）
-// 启用智能检测时，L1 规则与 L2 旁路结果合并；旁路失败只会少了 L2 结果，不影响请求。
+//
+// 规则层 × 智能层的配合：
+//  1. 总开关 cfg.Enabled 关闭时两层都不运行，原样返回；
+//  2. 规则层（L1：内置规则 + 自定义规则 + 白名单）在总开关打开时总是先运行；
+//  3. 智能层（L2：Presidio 旁路）仅在 SmartMaskingEnabled 打开且配置了旁路地址时在 L1 之后运行，只扫描消息正文类字段；
+//  4. 两层命中区间重叠时 L1 优先（mergeLayerDetections）；
+//  5. 旁路超时 / 非 200 / 连接失败时只跳过 L2（SmartStatus=degraded），L1 的命中与动作照常生效；
+//     不会因为 L2 失败本身拒绝请求，但 L1 的 block 仍会阻断；
+//  6. 合并后按类型动作处理：mask / warn / block，任一层的 block 命中都会阻断请求。
 func (s *PrivacyMaskingService) MaskJSON(ctx context.Context, data []byte) ([]byte, *MaskingResult, error) {
 	cfg, rules, err := s.snapshot(ctx)
 	if err != nil {
@@ -544,11 +607,14 @@ func (s *PrivacyMaskingService) MaskJSON(ctx context.Context, data []byte) ([]by
 		return data, &MaskingResult{Masked: string(data)}, nil
 	}
 	text := string(data)
-	detections := detectWithRules(cfg, rules, text)
+	ruleHits := detectWithRules(cfg, rules, text)
+	var smartHits []MaskingDetection
+	smartStatus := SmartStatusOff
 	if cfg.SmartMaskingEnabled {
-		detections = append(detections, s.detectSmart(ctx, cfg, data)...)
+		smartHits, smartStatus = s.detectSmart(ctx, cfg, data)
 	}
-	result := s.buildMaskingResult(text, detections)
+	result := s.buildMaskingResult(text, ruleHits, smartHits)
+	result.SmartStatus = smartStatus
 	if len(result.Placeholders) == 0 {
 		return data, result, nil
 	}
@@ -584,9 +650,28 @@ func BuildPrivacyMaskingLog(result *MaskingResult) *PrivacyMaskingLog {
 	kinds := make(map[string]int)
 	actions := make(map[string]PrivacyMaskingAction)
 	samples := make([]PrivacyMaskingValueSample, 0, 10)
+	type layerKind struct {
+		source PrivacyMaskingSource
+		kind   string
+	}
+	bySource := make(map[layerKind]*PrivacyMaskingDetectionSummary)
 	for _, det := range result.Detections {
 		kind := string(det.Kind)
 		kinds[kind]++
+		source := det.Source
+		if source == "" {
+			source = PrivacyMaskingSourceRule
+		}
+		key := layerKind{source, kind}
+		summary := bySource[key]
+		if summary == nil {
+			summary = &PrivacyMaskingDetectionSummary{Kind: kind, Source: source}
+			bySource[key] = summary
+		}
+		summary.Count++
+		if actionSeverity(det.Action) > actionSeverity(summary.Action) {
+			summary.Action = det.Action
+		}
 		// 同一类型出现多种动作时记录最严格的那个
 		if actionSeverity(det.Action) > actionSeverity(actions[kind]) {
 			actions[kind] = det.Action
@@ -594,15 +679,28 @@ func BuildPrivacyMaskingLog(result *MaskingResult) *PrivacyMaskingLog {
 		if len(samples) < 10 {
 			samples = append(samples, PrivacyMaskingValueSample{
 				Kind:   det.Kind,
+				Source: source,
 				Prefix: CreateSamplePrefix(det.Kind, det.Value, 4),
 				Length: len(det.Value),
 			})
 		}
 	}
+	detections := make([]PrivacyMaskingDetectionSummary, 0, len(bySource))
+	for _, summary := range bySource {
+		detections = append(detections, *summary)
+	}
+	sort.Slice(detections, func(i, j int) bool {
+		if detections[i].Source != detections[j].Source {
+			return detections[i].Source < detections[j].Source
+		}
+		return detections[i].Kind < detections[j].Kind
+	})
 	return &PrivacyMaskingLog{
 		DetectedAt:     time.Now(),
 		Kinds:          kinds,
 		Actions:        actions,
+		Detections:     detections,
+		SmartStatus:    result.SmartStatus,
 		TotalCount:     len(result.Detections),
 		MaskedCount:    result.MaskedCount,
 		WarnedCount:    result.WarnedCount,

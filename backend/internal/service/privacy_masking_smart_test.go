@@ -125,6 +125,14 @@ func TestSmartMasking_PersonMaskedRestoredAndLoggedAsMetadata(t *testing.T) {
 	entry := store.logs[0]
 	require.Equal(t, 1, entry.Kinds["PERSON"])
 	require.Equal(t, 1, entry.Kinds["API_KEY"])
+	require.Equal(t, SmartStatusOK, entry.SmartStatus)
+	require.Equal(t, []PrivacyMaskingDetectionSummary{
+		{Kind: "API_KEY", Source: PrivacyMaskingSourceRule, Count: 1, Action: PrivacyMaskingActionMask},
+		{Kind: "PERSON", Source: PrivacyMaskingSourceSmart, Count: 1, Action: PrivacyMaskingActionMask},
+	}, entry.Detections)
+	for _, sample := range entry.ValueSamples {
+		require.NotEmpty(t, sample.Source)
+	}
 	encoded, err := json.Marshal(entry)
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), "John")
@@ -189,6 +197,14 @@ func TestSmartMasking_SidecarSlowOrDownFallsBackToRules(t *testing.T) {
 			require.NotContains(t, upstreamBody, testSecret, "rules still apply")
 			require.Len(t, store.logs, 1)
 			require.Zero(t, store.logs[0].Kinds["PERSON"])
+			wantStatus := SmartStatusDegraded
+			if name == "unset" {
+				wantStatus = SmartStatusUnconfigured
+			}
+			require.Equal(t, wantStatus, store.logs[0].SmartStatus)
+			for _, d := range store.logs[0].Detections {
+				require.Equal(t, PrivacyMaskingSourceRule, d.Source)
+			}
 		})
 	}
 }
@@ -304,4 +320,124 @@ func TestCheckSmartSidecar(t *testing.T) {
 	sidecar.status.Store(http.StatusServiceUnavailable)
 	_, _, err = svc.CheckSmartSidecar(context.Background(), "")
 	require.Error(t, err)
+}
+
+// 智能层区间比规则层区间开始得早且部分重叠时，仍必须由规则层整体脱敏密钥，L2 命中整体丢弃
+func TestSmartMasking_RuleLayerWinsWhenSmartSpanStartsEarlier(t *testing.T) {
+	sidecar := newFakeSidecar(t, map[string]string{"Bob " + testSecret[:12]: "PERSON"})
+	svc, err := NewPrivacyMaskingService(&fakePrivacyMaskingStore{cfg: smartPrivacyConfig(sidecar.server.URL)})
+	require.NoError(t, err)
+
+	body := `{"content":"ask Bob ` + testSecret + ` now"}`
+	masked, result, err := svc.MaskJSON(context.Background(), []byte(body))
+	require.NoError(t, err)
+	require.NotContains(t, string(masked), testSecret[12:], "no part of the rule-detected secret may leak")
+	require.Contains(t, string(masked), "{{API_KEY_")
+	require.NotContains(t, string(masked), "{{PERSON_")
+	require.Len(t, result.Detections, 1)
+	require.Equal(t, PrivacyMaskingSourceRule, result.Detections[0].Source)
+	require.Equal(t, body, UnmaskWith(result.Placeholders, string(masked)))
+}
+
+func TestMergeLayerDetections(t *testing.T) {
+	rule := []MaskingDetection{{Source: PrivacyMaskingSourceRule, Start: 10, End: 20}, {Source: PrivacyMaskingSourceRule, Start: 40, End: 50}}
+	smart := []MaskingDetection{
+		{Source: PrivacyMaskingSourceSmart, Start: 0, End: 5},   // 不重叠：保留
+		{Source: PrivacyMaskingSourceSmart, Start: 5, End: 11},  // 与 [10,20) 重叠：丢弃
+		{Source: PrivacyMaskingSourceSmart, Start: 19, End: 25}, // 与 [10,20) 重叠：丢弃
+		{Source: PrivacyMaskingSourceSmart, Start: 20, End: 30}, // 紧邻但不重叠：保留
+		{Source: PrivacyMaskingSourceSmart, Start: 35, End: 60}, // 包含 [40,50)：丢弃
+	}
+	got := mergeLayerDetections(rule, smart)
+	var spans [][2]int
+	for _, d := range got {
+		spans = append(spans, [2]int{d.Start, d.End})
+	}
+	require.Equal(t, [][2]int{{0, 5}, {10, 20}, {20, 30}, {40, 50}}, spans)
+}
+
+func TestSmartMasking_SmartBlockStopsRequest(t *testing.T) {
+	sidecar := newFakeSidecar(t, map[string]string{"John Smith": "PERSON"})
+	cfg := smartPrivacyConfig(sidecar.server.URL)
+	cfg.KindActions["PERSON"] = PrivacyMaskingActionBlock
+	store := &fakePrivacyMaskingStore{cfg: cfg}
+	called := false
+	r := newSmartTestRouter(t, store, func(c *gin.Context) { called = true })
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"messages":[{"role":"user","content":"Ask John Smith"}]}`)))
+	require.Equal(t, http.StatusForbidden, w.Code)
+	require.False(t, called)
+	require.Len(t, store.logs, 1)
+	require.True(t, store.logs[0].RequestBlocked)
+	require.Equal(t, PrivacyMaskingSourceSmart, store.logs[0].Detections[0].Source)
+}
+
+// 旁路不可用时只跳过 L2：L1 的 block 动作照常阻断请求
+func TestSmartMasking_RuleBlockStillAppliesWhenSidecarDown(t *testing.T) {
+	down := httptest.NewServer(http.NotFoundHandler())
+	downURL := down.URL
+	down.Close()
+	cfg := smartPrivacyConfig(downURL)
+	cfg.KindActions["API_KEY"] = PrivacyMaskingActionBlock
+	store := &fakePrivacyMaskingStore{cfg: cfg}
+	called := false
+	r := newSmartTestRouter(t, store, func(c *gin.Context) { called = true })
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"messages":[{"role":"user","content":"Ask John Smith key `+testSecret+`"}]}`)))
+	require.Equal(t, http.StatusForbidden, w.Code)
+	require.False(t, called)
+	require.Len(t, store.logs, 1)
+	entry := store.logs[0]
+	require.True(t, entry.RequestBlocked)
+	require.Equal(t, SmartStatusDegraded, entry.SmartStatus)
+	require.Equal(t, []PrivacyMaskingDetectionSummary{
+		{Kind: "API_KEY", Source: PrivacyMaskingSourceRule, Count: 1, Action: PrivacyMaskingActionBlock},
+	}, entry.Detections)
+}
+
+// 总开关关闭时，即使智能检测开关打开也不调用旁路、不改写、不写日志
+func TestSmartMasking_MasterSwitchOffGatesBothLayers(t *testing.T) {
+	sidecar := newFakeSidecar(t, map[string]string{"John Smith": "PERSON"})
+	cfg := smartPrivacyConfig(sidecar.server.URL)
+	cfg.Enabled = false
+	store := &fakePrivacyMaskingStore{cfg: cfg}
+	var upstreamBody string
+	r := newSmartTestRouter(t, store, func(c *gin.Context) {
+		raw, _ := io.ReadAll(c.Request.Body)
+		upstreamBody = string(raw)
+		c.Status(http.StatusOK)
+	})
+
+	body := `{"messages":[{"role":"user","content":"Ask John Smith key ` + testSecret + `"}]}`
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body)))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, body, upstreamBody)
+	require.Zero(t, sidecar.calls.Load())
+	require.Empty(t, store.logs)
+}
+
+// 同一类型两层都命中时，日志按来源分成两条
+func TestBuildPrivacyMaskingLog_SameKindFromBothLayers(t *testing.T) {
+	entry := BuildPrivacyMaskingLog(&MaskingResult{
+		SmartStatus: SmartStatusOK,
+		Detections: []MaskingDetection{
+			{Source: PrivacyMaskingSourceRule, Kind: "PERSON", Value: "Alice", Action: PrivacyMaskingActionWarn},
+			{Source: PrivacyMaskingSourceSmart, Kind: "PERSON", Value: "Bob", Action: PrivacyMaskingActionMask},
+			{Source: PrivacyMaskingSourceSmart, Kind: "PERSON", Value: "Carol", Action: PrivacyMaskingActionBlock},
+		},
+	})
+	require.Equal(t, 3, entry.Kinds["PERSON"])
+	require.Equal(t, PrivacyMaskingActionBlock, entry.Actions["PERSON"])
+	require.Equal(t, []PrivacyMaskingDetectionSummary{
+		{Kind: "PERSON", Source: PrivacyMaskingSourceRule, Count: 1, Action: PrivacyMaskingActionWarn},
+		{Kind: "PERSON", Source: PrivacyMaskingSourceSmart, Count: 2, Action: PrivacyMaskingActionBlock},
+	}, entry.Detections)
+	encoded, err := json.Marshal(entry)
+	require.NoError(t, err)
+	for _, raw := range []string{"Alice", "Bob", "Carol"} {
+		require.NotContains(t, string(encoded), raw)
+	}
 }
