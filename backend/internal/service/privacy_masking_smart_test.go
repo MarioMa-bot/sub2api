@@ -441,3 +441,112 @@ func TestBuildPrivacyMaskingLog_SameKindFromBothLayers(t *testing.T) {
 		require.NotContains(t, string(encoded), raw)
 	}
 }
+
+func TestNormalizeSmartKind_PresidioAliases(t *testing.T) {
+	require.Equal(t, "ORG", normalizeSmartKind("ORGANIZATION"))
+	require.Equal(t, "EMAIL", normalizeSmartKind("EMAIL_ADDRESS"))
+	require.Equal(t, "PHONE", normalizeSmartKind("PHONE_NUMBER"))
+	require.Equal(t, "ID_NUMBER", normalizeSmartKind("US_SSN"))
+	require.Equal(t, "ID_NUMBER", normalizeSmartKind("CN_ID"))
+	require.Equal(t, "IBAN", normalizeSmartKind("IBAN_CODE"))
+	require.Equal(t, "CREDIT_CARD", normalizeSmartKind("CREDIT_CARD"))
+}
+
+func TestCollectSmartSegments_ToolArgumentsAndRiskBudget(t *testing.T) {
+	// tool_calls.function.arguments 字符串与对象两种形态都应送检；model/role/name 不送检
+	body := []byte(`{"model":"gpt","messages":[{"role":"user","content":"hello"}],"tool_calls":[{"id":"1","type":"function","function":{"name":"send_mail","arguments":"{\"email\":\"a@example.com\"}"}}],"tools":[{"function":{"parameters":{"properties":{"phone":{"description":"13800138000"}}}}]}`)
+	segs := collectSmartSegments(body)
+	var texts []string
+	for _, seg := range segs {
+		texts = append(texts, seg.text)
+	}
+	require.Contains(t, texts, "hello")
+	require.Contains(t, texts, `{"email":"a@example.com"}`)
+	require.Contains(t, texts, "13800138000")
+	require.NotContains(t, texts, "gpt")
+	require.NotContains(t, texts, "send_mail")
+
+	// 超预算时高风险片段优先于更晚但无风险的片段
+	risky := "contact me at secret-user@example.com please"
+	noise := strings.Repeat("z", smartMaxScanBytes)
+	body, err := json.Marshal(map[string]any{
+		"messages": []map[string]string{
+			{"content": risky},
+			{"content": noise},
+		},
+	})
+	require.NoError(t, err)
+	segs = collectSmartSegments(body)
+	require.NotEmpty(t, segs)
+	foundRisky := false
+	for _, seg := range segs {
+		if seg.text == risky {
+			foundRisky = true
+		}
+		require.NotEqual(t, noise, seg.text, "low-risk oversized segment should be dropped first")
+	}
+	require.True(t, foundRisky)
+}
+
+func TestSmartMasking_ShadowModeLogsWithoutRewriteOrBlock(t *testing.T) {
+	sidecar := newFakeSidecar(t, map[string]string{"John Smith": "PERSON", "Alice": "PERSON"})
+	cfg := smartPrivacyConfig(sidecar.server.URL)
+	cfg.SmartShadowMode = true
+	cfg.KindActions["PERSON"] = PrivacyMaskingActionBlock
+	store := &fakePrivacyMaskingStore{cfg: cfg}
+	var upstreamBody string
+	r := newSmartTestRouter(t, store, func(c *gin.Context) {
+		raw, _ := io.ReadAll(c.Request.Body)
+		upstreamBody = string(raw)
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	body := `{"messages":[{"role":"user","content":"Ask John Smith about Alice and key ` + testSecret + `"}]}`
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body)))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NotContains(t, upstreamBody, testSecret, "L1 still masks secrets")
+	require.Contains(t, upstreamBody, "John Smith", "shadow must not rewrite smart hits")
+	require.Contains(t, upstreamBody, "Alice")
+	require.GreaterOrEqual(t, int(sidecar.calls.Load()), 1)
+	require.Len(t, store.logs, 1)
+	entry := store.logs[0]
+	require.Equal(t, SmartStatusShadow, entry.SmartStatus)
+	require.False(t, entry.RequestBlocked)
+	sources := map[string]bool{}
+	for _, d := range entry.Detections {
+		sources[string(d.Source)] = true
+		if d.Source == PrivacyMaskingSourceSmart {
+			require.Equal(t, PrivacyMaskingActionWarn, d.Action, "shadow smart hits logged as warn")
+		}
+	}
+	require.True(t, sources[string(PrivacyMaskingSourceRule)])
+	require.True(t, sources[string(PrivacyMaskingSourceSmart)])
+}
+
+func TestSmartMasking_EmailPhoneCardMappedFromSidecar(t *testing.T) {
+	sidecar := newFakeSidecar(t, map[string]string{
+		"alice@example.com":  "EMAIL_ADDRESS",
+		"13800138000":        "PHONE_NUMBER",
+		"4111111111111111":   "CREDIT_CARD",
+		"110101199001011234": "CN_ID",
+	})
+	cfg := smartPrivacyConfig(sidecar.server.URL)
+	cfg.SmartEntities = []string{"EMAIL", "PHONE", "CREDIT_CARD", "ID_NUMBER"}
+	svc, err := NewPrivacyMaskingService(&fakePrivacyMaskingStore{cfg: cfg})
+	require.NoError(t, err)
+
+	body := `{"content":"mail alice@example.com call 13800138000 card 4111111111111111 id 110101199001011234"}`
+	masked, result, err := svc.MaskJSON(context.Background(), []byte(body))
+	require.NoError(t, err)
+	require.NotContains(t, string(masked), "alice@example.com")
+	require.NotContains(t, string(masked), "13800138000")
+	require.NotContains(t, string(masked), "4111111111111111")
+	require.NotContains(t, string(masked), "110101199001011234")
+	kinds := extractKinds(result.Detections)
+	require.Contains(t, kinds, "EMAIL")
+	require.Contains(t, kinds, "PHONE")
+	require.Contains(t, kinds, "CREDIT_CARD")
+	require.Contains(t, kinds, "ID_NUMBER")
+	require.Equal(t, body, UnmaskWith(result.Placeholders, string(masked)))
+}

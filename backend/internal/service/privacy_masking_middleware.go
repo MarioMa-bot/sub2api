@@ -104,7 +104,7 @@ func (m *PrivacyMaskingMiddleware) Handler(resolve PrivacyMaskingIdentityResolve
 		}
 
 		masked, result, maskErr := m.service.MaskJSON(c.Request.Context(), body)
-		if result != nil && len(result.Detections) > 0 {
+		if result != nil && (len(result.Detections) > 0 || len(result.ShadowDetections) > 0) {
 			blocked := maskErr != nil || result.ShouldBlock
 			m.recordLog(c, resolve, body, result, blocked)
 		}

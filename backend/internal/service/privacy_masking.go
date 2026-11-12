@@ -63,6 +63,7 @@ const (
 const (
 	SmartStatusOff          = ""             // 未启用智能检测
 	SmartStatusOK           = "ok"           // 已调用旁路（或没有需要扫描的正文）
+	SmartStatusShadow       = "shadow"       // shadow 模式：已调用旁路，仅记日志不改写
 	SmartStatusDegraded     = "degraded"     // 超时 / 出错 / 连接失败，已跳过智能层
 	SmartStatusUnconfigured = "unconfigured" // 已启用但未配置旁路地址，已跳过智能层
 )
@@ -92,6 +93,8 @@ type PrivacyMaskingConfig struct {
 	SmartTimeoutMS      int      `json:"smart_timeout_ms"`
 	SmartMinScore       float64  `json:"smart_min_score"`
 	SmartEntities       []string `json:"smart_entities"`
+	// SmartShadowMode 打开时 L2 只把命中记入日志（元数据），不改写请求、不因 L2 命中阻断
+	SmartShadowMode bool `json:"smart_shadow_mode"`
 }
 
 // PrivacyMaskingRule 自定义脱敏规则
@@ -245,6 +248,8 @@ type MaskingResult struct {
 	// Placeholders 占位符 -> 原始值，仅在本次请求生命周期内存在于内存中
 	Placeholders map[string]string
 	SmartStatus  string
+	// ShadowDetections shadow 模式下 L2 的额外命中（只记日志，不参与改写/阻断）
+	ShadowDetections []MaskingDetection
 }
 
 // NewPrivacyMaskingService 创建脱敏服务
@@ -593,11 +598,13 @@ func isAllowedValue(cfg *PrivacyMaskingConfig, value string) bool {
 // 规则层 × 智能层的配合：
 //  1. 总开关 cfg.Enabled 关闭时两层都不运行，原样返回；
 //  2. 规则层（L1：内置规则 + 自定义规则 + 白名单）在总开关打开时总是先运行；
-//  3. 智能层（L2：Presidio 旁路）仅在 SmartMaskingEnabled 打开且配置了旁路地址时在 L1 之后运行，只扫描消息正文类字段；
-//  4. 两层命中区间重叠时 L1 优先（mergeLayerDetections）；
+//  3. 智能层（L2：Presidio 旁路）仅在 SmartMaskingEnabled 打开且配置了旁路地址时在 L1 之后运行；
+//     扫描消息正文、tool/function 参数等字段（见 collectSmartSegments）；
+//  4. 两层命中区间重叠时 L1 优先（mergeLayerDetections）；高风险密钥类仍以规则层为准；
 //  5. 旁路超时 / 非 200 / 连接失败时只跳过 L2（SmartStatus=degraded），L1 的命中与动作照常生效；
-//     不会因为 L2 失败本身拒绝请求，但 L1 的 block 仍会阻断；
-//  6. 合并后按类型动作处理：mask / warn / block，任一层的 block 命中都会阻断请求。
+//     不会因为 L2 失败本身拒绝请求，但 L1 的 block 仍会阻断；规则层自身故障仍拒绝转发；
+//  6. 合并后按类型动作处理：mask / warn / block；非 shadow 时任一层的 block 命中都会阻断请求；
+//  7. SmartShadowMode 打开时 L2 命中只写入日志（ShadowDetections），不改写请求、不因 L2 阻断。
 func (s *PrivacyMaskingService) MaskJSON(ctx context.Context, data []byte) ([]byte, *MaskingResult, error) {
 	cfg, rules, err := s.snapshot(ctx)
 	if err != nil {
@@ -613,8 +620,19 @@ func (s *PrivacyMaskingService) MaskJSON(ctx context.Context, data []byte) ([]by
 	if cfg.SmartMaskingEnabled {
 		smartHits, smartStatus = s.detectSmart(ctx, cfg, data)
 	}
-	result := s.buildMaskingResult(text, ruleHits, smartHits)
+	applySmart := smartHits
+	var shadowHits []MaskingDetection
+	if cfg.SmartShadowMode && len(smartHits) > 0 {
+		// shadow：L2 命中只记日志，改写与阻断完全由 L1 决定
+		shadowHits = smartHits
+		applySmart = nil
+		if smartStatus == SmartStatusOK {
+			smartStatus = SmartStatusShadow
+		}
+	}
+	result := s.buildMaskingResult(text, ruleHits, applySmart)
 	result.SmartStatus = smartStatus
+	result.ShadowDetections = shadowHits
 	if len(result.Placeholders) == 0 {
 		return data, result, nil
 	}
@@ -644,7 +662,7 @@ func CreateSamplePrefix(kind PrivacyMaskingKind, value string, maxLen int) strin
 
 // BuildPrivacyMaskingLog 由脱敏结果生成仅含元数据的日志记录
 func BuildPrivacyMaskingLog(result *MaskingResult) *PrivacyMaskingLog {
-	if result == nil || len(result.Detections) == 0 {
+	if result == nil || (len(result.Detections) == 0 && len(result.ShadowDetections) == 0) {
 		return nil
 	}
 	kinds := make(map[string]int)
@@ -655,7 +673,8 @@ func BuildPrivacyMaskingLog(result *MaskingResult) *PrivacyMaskingLog {
 		kind   string
 	}
 	bySource := make(map[layerKind]*PrivacyMaskingDetectionSummary)
-	for _, det := range result.Detections {
+
+	add := func(det MaskingDetection, shadow bool) {
 		kind := string(det.Kind)
 		kinds[kind]++
 		source := det.Source
@@ -669,12 +688,16 @@ func BuildPrivacyMaskingLog(result *MaskingResult) *PrivacyMaskingLog {
 			bySource[key] = summary
 		}
 		summary.Count++
-		if actionSeverity(det.Action) > actionSeverity(summary.Action) {
-			summary.Action = det.Action
+		// shadow 命中只记元数据：动作记为 warn，避免把未实际阻断的请求标成 block
+		action := det.Action
+		if shadow {
+			action = PrivacyMaskingActionWarn
 		}
-		// 同一类型出现多种动作时记录最严格的那个
-		if actionSeverity(det.Action) > actionSeverity(actions[kind]) {
-			actions[kind] = det.Action
+		if actionSeverity(action) > actionSeverity(summary.Action) {
+			summary.Action = action
+		}
+		if actionSeverity(action) > actionSeverity(actions[kind]) {
+			actions[kind] = action
 		}
 		if len(samples) < 10 {
 			samples = append(samples, PrivacyMaskingValueSample{
@@ -684,6 +707,12 @@ func BuildPrivacyMaskingLog(result *MaskingResult) *PrivacyMaskingLog {
 				Length: len(det.Value),
 			})
 		}
+	}
+	for _, det := range result.Detections {
+		add(det, false)
+	}
+	for _, det := range result.ShadowDetections {
+		add(det, true)
 	}
 	detections := make([]PrivacyMaskingDetectionSummary, 0, len(bySource))
 	for _, summary := range bySource {
@@ -701,7 +730,7 @@ func BuildPrivacyMaskingLog(result *MaskingResult) *PrivacyMaskingLog {
 		Actions:        actions,
 		Detections:     detections,
 		SmartStatus:    result.SmartStatus,
-		TotalCount:     len(result.Detections),
+		TotalCount:     len(result.Detections) + len(result.ShadowDetections),
 		MaskedCount:    result.MaskedCount,
 		WarnedCount:    result.WarnedCount,
 		BlockedCount:   result.BlockedCount,

@@ -11,10 +11,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -42,17 +44,25 @@ const (
 )
 
 const (
-	KindPerson   PrivacyMaskingKind = "PERSON"
-	KindLocation PrivacyMaskingKind = "LOCATION"
-	KindOrg      PrivacyMaskingKind = "ORG"
+	KindPerson    PrivacyMaskingKind = "PERSON"
+	KindLocation  PrivacyMaskingKind = "LOCATION"
+	KindOrg       PrivacyMaskingKind = "ORG"
+	KindNRP       PrivacyMaskingKind = "NRP"
+	KindDateTime  PrivacyMaskingKind = "DATE_TIME"
+	KindIPAddress PrivacyMaskingKind = "IP_ADDRESS"
+	KindIBAN      PrivacyMaskingKind = "IBAN"
+	KindURL       PrivacyMaskingKind = "URL"
 )
 
-// DefaultSmartEntities 默认启用的智能实体类型
+// DefaultSmartEntities 默认启用的智能实体类型（含邮箱/电话/证件/卡号等；密钥类仍由规则层强制）
 func DefaultSmartEntities() []string {
-	return []string{string(KindPerson), string(KindLocation), string(KindOrg)}
+	return []string{
+		string(KindPerson), string(KindLocation), string(KindOrg),
+		string(KindEmail), string(KindPhone), string(KindCreditCard), string(KindIDNumber),
+	}
 }
 
-// smartTextKeys 只扫描这些字段下的字符串（消息正文、系统提示等），model、role、tool 名称等不送检、不改写
+// smartTextKeys 消息正文类字段：键名匹配时该字符串送检
 var smartTextKeys = map[string]bool{
 	"content":      true,
 	"text":         true,
@@ -61,6 +71,31 @@ var smartTextKeys = map[string]bool{
 	"input":        true,
 	"instructions": true,
 	"query":        true,
+	"arguments":    true, // tool/function 参数常为 JSON 字符串
+	"parameters":   true,
+	"message":      true,
+	"body":         true,
+	"value":        true,
+	"data":         true,
+}
+
+// smartContainerKeys 这些对象/数组下的所有字符串都送检（覆盖 tool_calls.function.arguments 对象形态等）
+var smartContainerKeys = map[string]bool{
+	"arguments":     true,
+	"parameters":    true,
+	"tool_calls":    true,
+	"function_call": true,
+	"functions":     true,
+	"tools":         true,
+	"input":         true,
+	"properties":    true,
+}
+
+// smartSkipKeys 即使在容器内也不送检的键（工具名、角色、模型等）
+var smartSkipKeys = map[string]bool{
+	"model": true, "role": true, "type": true, "name": true, "id": true,
+	"index": true, "finish_reason": true, "stop_reason": true, "tool_call_id": true,
+	"call_id": true, "object": true, "status": true,
 }
 
 // SmartDetectRequest 旁路识别请求
@@ -175,8 +210,17 @@ func smartTimeout(cfg *PrivacyMaskingConfig) time.Duration {
 
 func normalizeSmartKind(kind string) string {
 	kind = strings.ToUpper(strings.TrimSpace(kind))
-	if kind == "ORGANIZATION" {
+	switch kind {
+	case "ORGANIZATION":
 		return string(KindOrg)
+	case "EMAIL_ADDRESS":
+		return string(KindEmail)
+	case "PHONE_NUMBER":
+		return string(KindPhone)
+	case "US_SSN", "US_ITIN", "US_PASSPORT", "US_DRIVER_LICENSE", "CN_ID", "ID":
+		return string(KindIDNumber)
+	case "IBAN_CODE":
+		return string(KindIBAN)
 	}
 	return kind
 }
@@ -208,39 +252,132 @@ type smartSegment struct {
 	text             string
 }
 
-// collectSmartSegments 收集正文类字段的字符串值；超出上限时保留靠后的（最新的）消息
+// collectSmartSegments 收集正文与 tool/function 参数等字段的字符串值。
+// 超出 32KB 时按风险分优先保留高风险片段，同分再保留靠后（更新）的消息。
 func collectSmartSegments(body []byte) []smartSegment {
-	var segments []smartSegment
-	var walk func(v gjson.Result, key string)
-	walk = func(v gjson.Result, key string) {
+	type scored struct {
+		seg   smartSegment
+		score int
+		order int // 出现顺序，越大越新
+	}
+	var scoredSegs []scored
+	var walk func(v gjson.Result, key string, inContainer bool)
+	walk = func(v gjson.Result, key string, inContainer bool) {
+		nextContainer := inContainer || smartContainerKeys[key]
 		switch {
 		case v.Type == gjson.String:
-			if smartTextKeys[key] && v.Index > 0 && len(v.Raw) >= 2 && strings.TrimSpace(v.Str) != "" {
-				segments = append(segments, smartSegment{rawStart: v.Index + 1, rawEnd: v.Index + len(v.Raw) - 1, text: v.Str})
+			if smartSkipKeys[key] {
+				return
+			}
+			if (smartTextKeys[key] || nextContainer) && v.Index > 0 && len(v.Raw) >= 2 && strings.TrimSpace(v.Str) != "" {
+				seg := smartSegment{rawStart: v.Index + 1, rawEnd: v.Index + len(v.Raw) - 1, text: v.Str}
+				scoredSegs = append(scoredSegs, scored{seg: seg, score: smartSegmentRiskScore(seg.text), order: len(scoredSegs)})
 			}
 		case v.IsArray():
 			v.ForEach(func(_, item gjson.Result) bool {
-				walk(item, key)
+				walk(item, key, nextContainer)
 				return true
 			})
 		case v.IsObject():
 			v.ForEach(func(k, item gjson.Result) bool {
-				walk(item, k.String())
+				walk(item, k.String(), nextContainer)
 				return true
 			})
 		}
 	}
-	walk(gjson.ParseBytes(body), "")
+	walk(gjson.ParseBytes(body), "", false)
 
 	total := 0
-	for i := len(segments) - 1; i >= 0; i-- {
-		total += len(segments[i].text) + 1
-		if total > smartMaxScanBytes {
-			return segments[i+1:]
+	for _, item := range scoredSegs {
+		total += len(item.seg.text) + 1
+	}
+	if total <= smartMaxScanBytes {
+		out := make([]smartSegment, len(scoredSegs))
+		for i, item := range scoredSegs {
+			out[i] = item.seg
+		}
+		return out
+	}
+
+	// 风险高者优先；同分保留更新的（order 大）
+	sort.SliceStable(scoredSegs, func(i, j int) bool {
+		if scoredSegs[i].score != scoredSegs[j].score {
+			return scoredSegs[i].score > scoredSegs[j].score
+		}
+		return scoredSegs[i].order > scoredSegs[j].order
+	})
+	kept := make([]scored, 0, len(scoredSegs))
+	used := 0
+	for _, item := range scoredSegs {
+		need := len(item.seg.text) + 1
+		if used+need > smartMaxScanBytes {
+			continue
+		}
+		kept = append(kept, item)
+		used += need
+	}
+	// 恢复原文出现顺序，便于按段落拼接与偏移映射
+	sort.SliceStable(kept, func(i, j int) bool { return kept[i].order < kept[j].order })
+	out := make([]smartSegment, len(kept))
+	for i, item := range kept {
+		out[i] = item.seg
+	}
+	return out
+}
+
+// smartSegmentRiskScore 粗分风险：含密钥/卡号/邮箱/电话/证件形态的片段优先保留
+func smartSegmentRiskScore(text string) int {
+	score := 0
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "sk-") || strings.Contains(lower, "api") || strings.Contains(lower, "bearer ") ||
+		strings.Contains(lower, "-----begin") || strings.Contains(lower, "ghp_") || strings.Contains(lower, "xox") {
+		score += 100
+	}
+	if strings.Contains(text, "@") {
+		score += 40
+	}
+	digitRuns, phoneish, cjk, latinName := 0, false, false, false
+	run := 0
+	for _, r := range text {
+		if r >= '0' && r <= '9' {
+			run++
+			if run >= 13 {
+				digitRuns = run
+			}
+			if run >= 8 {
+				phoneish = true
+			}
+		} else if r == ' ' || r == '-' || r == '(' || r == ')' {
+			// 分隔符不打断电话形态
+		} else {
+			run = 0
+		}
+		if unicode.Is(unicode.Han, r) {
+			cjk = true
 		}
 	}
-	return segments
+	if phoneish {
+		score += 30
+	}
+	if digitRuns >= 13 {
+		score += 50
+	}
+	if digitRuns >= 15 {
+		score += 45 // 证件号形态
+	}
+	if cjk {
+		score += 20
+	}
+	if smartLatinNamePattern.MatchString(text) {
+		latinName = true
+	}
+	if latinName {
+		score += 15
+	}
+	return score
 }
+
+var smartLatinNamePattern = regexp.MustCompile(`\b[A-Z][a-z]+ [A-Z][a-z]+\b`)
 
 // detectSmart 智能层（L2）：调用旁路并把实体映射回原始请求体中的字节区间。
 // 任何失败都只返回状态、不返回命中；调用方继续使用规则层（L1）的命中与动作，不会因 L2 失败本身拒绝请求。

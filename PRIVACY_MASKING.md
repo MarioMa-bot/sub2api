@@ -255,7 +255,8 @@ curl -s -X POST localhost:5002/analyze -H 'content-type: application/json' \
 | 管理后台 | 旁路服务地址 `smart_sidecar_url` | 空 | 为空时用环境变量 `PRIVACY_MASKING_SMART_URL` |
 | 管理后台 | 超时 `smart_timeout_ms` | 80 | 单次请求硬超时（10~5000） |
 | 管理后台 | 置信度阈值 `smart_min_score` | 0.6 | 0~1，低于阈值的实体忽略 |
-| 管理后台 | 实体类型 `smart_entities` | PERSON, LOCATION, ORG | 动作在同一区块设置 |
+| 管理后台 | 实体类型 `smart_entities` | PERSON, LOCATION, ORG, EMAIL, PHONE, CREDIT_CARD, ID_NUMBER | 动作在同一区块设置；还可选 NRP/DATE_TIME/IP_ADDRESS/IBAN/URL |
+| 管理后台 | 影子模式 `smart_shadow_mode` | 关闭 | 打开后 L2 只记日志不改写、不因 L2 阻断 |
 | 后端环境变量 | `PRIVACY_MASKING_SMART_URL` | compose 中为 `http://privacy-ner:5002` | 后台地址留空时使用 |
 | 旁路环境变量 | `PRIVACY_NER_LANGUAGES` | `en,zh` | 加载的语言模型 |
 | 旁路环境变量 | `PRIVACY_NER_MIN_SCORE` | 0.5 | 旁路侧最低阈值（与后台阈值取较大者） |
@@ -263,7 +264,9 @@ curl -s -X POST localhost:5002/analyze -H 'content-type: application/json' \
 | 旁路环境变量 | `PRIVACY_NER_PORT` | 5002 | 监听端口 |
 | compose 构建参数 | `PRIVACY_NER_PIP_INDEX_URL` | PyPI 官方源 | 国内可改为镜像源；spaCy 模型包仍从 GitHub Releases 下载 |
 
-配置保存在 `privacy_masking_config` 表（迁移 `252_privacy_masking_smart_detection.sql` 新增列），管理员 API 新增 `POST /api/v1/admin/privacy-masking/smart/check`（检测旁路连通性，`url` 为空时检测已保存地址）。
+配置保存在 `privacy_masking_config` 表（迁移 `252` / `254` 新增智能检测与 shadow 列），管理员 API 新增 `POST /api/v1/admin/privacy-masking/smart/check`（检测旁路连通性，`url` 为空时检测已保存地址）。
+
+旁路另含中文人名词表与宽松姓+名模式（补小模型漏检，如「张伟」「马云」）、中国身份证与大陆手机号识别器；扫描覆盖消息正文与 tool/function 参数，32KB 预算按风险优先保留。Shadow 模式只记 L2 日志。
 
 ### 模型与限制
 

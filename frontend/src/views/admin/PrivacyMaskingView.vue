@@ -266,6 +266,22 @@
               </label>
             </div>
 
+            <label class="flex items-start gap-3 rounded-lg border border-violet-200 bg-violet-50/50 p-3 dark:border-violet-900/40 dark:bg-violet-950/20">
+              <input
+                v-model="config.smart_shadow_mode"
+                type="checkbox"
+                class="mt-1 h-4 w-4 rounded border-gray-300 text-violet-600 focus:ring-violet-500"
+              />
+              <div>
+                <div class="text-sm font-medium text-gray-900 dark:text-white">
+                  {{ t('admin.privacyMasking.smart.shadow.title') }}
+                </div>
+                <div class="text-xs text-gray-500 dark:text-gray-400">
+                  {{ t('admin.privacyMasking.smart.shadow.description') }}
+                </div>
+              </div>
+            </label>
+
             <div class="grid gap-4 md:grid-cols-3">
               <div class="md:col-span-3">
                 <label class="input-label">{{ t('admin.privacyMasking.smart.url') }}</label>
@@ -672,9 +688,9 @@ type TabValue = 'rules' | 'logs'
 // 内置规则支持的类型（ID_NUMBER 暂无内置规则，CUSTOM 由自定义规则产生）
 const builtinKinds = ['API_KEY', 'PRIVATE_KEY', 'TOKEN', 'PASSWORD', 'EMAIL', 'PHONE', 'CREDIT_CARD']
 // 智能检测（Presidio 旁路）可识别的实体类型
-const smartKinds = ['PERSON', 'LOCATION', 'ORG', 'NRP', 'DATE_TIME']
-const DEFAULT_SMART_ENTITIES = ['PERSON', 'LOCATION', 'ORG']
-const cooperationSteps = ['step1', 'step2', 'step3', 'step4', 'step5', 'step6']
+const smartKinds = ['PERSON', 'LOCATION', 'ORG', 'EMAIL', 'PHONE', 'CREDIT_CARD', 'ID_NUMBER', 'NRP', 'DATE_TIME', 'IP_ADDRESS', 'IBAN', 'URL']
+const DEFAULT_SMART_ENTITIES = ['PERSON', 'LOCATION', 'ORG', 'EMAIL', 'PHONE', 'CREDIT_CARD', 'ID_NUMBER']
+const cooperationSteps = ['step1', 'step2', 'step3', 'step4', 'step5', 'step6', 'step7']
 const sourceKeys: PrivacyMaskingSource[] = ['rule', 'smart']
 
 const tabs = computed<{ value: TabValue; label: string }[]>(() => [
@@ -709,7 +725,8 @@ function emptyConfig(): PrivacyMaskingConfig {
     smart_sidecar_url: '',
     smart_timeout_ms: 80,
     smart_min_score: 0.6,
-    smart_entities: [...DEFAULT_SMART_ENTITIES]
+    smart_entities: [...DEFAULT_SMART_ENTITIES],
+    smart_shadow_mode: false
   }
 }
 

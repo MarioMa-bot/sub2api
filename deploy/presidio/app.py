@@ -19,7 +19,7 @@ import os
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from presidio_analyzer import AnalyzerEngine, RecognizerRegistry
+from presidio_analyzer import AnalyzerEngine, Pattern, PatternRecognizer, RecognizerRegistry
 from presidio_analyzer.nlp_engine import NlpEngineProvider
 
 LOG = logging.getLogger("privacy-ner")
@@ -49,15 +49,89 @@ PRESIDIO_TO_KIND = {
     "IP_ADDRESS": "IP_ADDRESS",
     "IBAN_CODE": "IBAN",
     "US_SSN": "ID_NUMBER",
+    "CN_ID": "ID_NUMBER",
     "URL": "URL",
 }
 KIND_TO_PRESIDIO = {v: k for k, v in PRESIDIO_TO_KIND.items()}
-KIND_TO_PRESIDIO["ID_NUMBER"] = "US_SSN"
+# ID_NUMBER 同时请求证件类识别器（美国 SSN + 中国身份证）
+KIND_TO_PRESIDIO_MULTI = {
+    "ID_NUMBER": ["US_SSN", "CN_ID"],
+    "EMAIL": ["EMAIL_ADDRESS"],
+    "PHONE": ["PHONE_NUMBER"],
+    "IBAN": ["IBAN_CODE"],
+    "ORG": ["ORGANIZATION"],
+}
 
-DEFAULT_KINDS = ["PERSON", "LOCATION", "ORG"]
+DEFAULT_KINDS = ["PERSON", "LOCATION", "ORG", "EMAIL", "PHONE", "CREDIT_CARD", "ID_NUMBER"]
 
 CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
 LATIN_WORD_RE = re.compile(r"[A-Za-z]{2,}")
+
+# 小模型常漏检的中文人名词表（高置信）；不换大模型，只补名单
+# Word list for Chinese names that spaCy sm models often miss (high confidence).
+KNOWN_CN_PERSON_NAMES = [
+    "张伟", "马云", "马化腾", "李彦宏", "王健林", "雷军", "刘强东", "丁磊", "张朝阳", "任正非",
+    "王小川", "李彦宏", "黄峥", "程维", "王兴", "张一鸣", "梁文锋", "李飞飞", "李开复", "周鸿祎",
+    "刘德华", "张学友", "周杰伦", "林俊杰", "王力宏", "邓超", "黄渤", "沈腾", "贾玲", "杨幂",
+    "赵丽颖", "刘亦菲", "章子怡", "巩俐", "成龙", "李连杰", "周星驰", "梁朝伟", "刘嘉玲", "王菲",
+]
+
+# 常见姓 + 1~2 字名的宽松模式（得分低于名单，减少误报影响）
+CN_SURNAMES = (
+    "王|李|张|刘|陈|杨|黄|赵|吴|周|徐|孙|马|朱|胡|郭|何|高|林|罗|"
+    "郑|梁|谢|宋|唐|许|韩|冯|邓|曹|彭|曾|肖|田|董|袁|潘|于|蒋|蔡|"
+    "余|杜|叶|程|苏|魏|吕|丁|任|沈|姚|卢|姜|崔|钟|谭|陆|汪|范|金|"
+    "石|廖|贾|夏|韦|付|方|白|邹|孟|熊|秦|邱|江|尹|薛|闫|段|雷|侯|"
+    "龙|史|陶|黎|贺|顾|毛|郝|龚|邵|万|钱|严|覃|武|戴|莫|孔|向|汤"
+)
+
+
+def build_custom_recognizers(langs: list) -> list:
+    """自定义识别器：中文人名词表、宽松中文姓名模式、中国身份证、大陆手机号。"""
+    recognizers = []
+    # 词表：精确匹配已知漏检人名
+    name_patterns = [
+        Pattern(name=f"cn_person_{i}", regex=re.escape(name), score=0.95)
+        for i, name in enumerate(KNOWN_CN_PERSON_NAMES)
+    ]
+    # 宽松模式：常见姓 + 1~2 个汉字（得分较低，留给词表/模型优先）
+    # 姓+名前后不能再紧贴汉字，避免把「张伟和」整段吃掉；精确词表得分更高，重叠时优先
+    name_patterns.append(
+        Pattern(
+            name="cn_person_surname",
+            regex=rf"(?<![\u4e00-\u9fff])(?:{CN_SURNAMES})[\u4e00-\u9fff]{{1,2}}(?![\u4e00-\u9fff])",
+            score=0.55,
+        )
+    )
+    for lang in langs:
+        recognizers.append(
+            PatternRecognizer(
+                supported_entity="PERSON",
+                name=f"chinese_person_list_{lang}",
+                supported_language=lang,
+                patterns=name_patterns,
+                context=["叫", "姓名", "先生", "女士", "老师", "是", "名"],
+            )
+        )
+        # 18 位中国身份证（末位可为 X）
+        recognizers.append(
+            PatternRecognizer(
+                supported_entity="CN_ID",
+                name=f"cn_id_card_{lang}",
+                supported_language=lang,
+                patterns=[Pattern(name="cn_id18", regex=r"\b[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b", score=0.8)],
+            )
+        )
+        # 大陆手机号（与内置 PHONE_NUMBER 互补）
+        recognizers.append(
+            PatternRecognizer(
+                supported_entity="PHONE_NUMBER",
+                name=f"cn_mobile_{lang}",
+                supported_language=lang,
+                patterns=[Pattern(name="cn_mobile", regex=r"(?<!\d)(?:\+?86[-\s]?)?1[3-9]\d{9}(?!\d)", score=0.7)],
+            )
+        )
+    return recognizers
 
 
 def build_analyzer() -> AnalyzerEngine:
@@ -89,6 +163,8 @@ def build_analyzer() -> AnalyzerEngine:
     langs = [m["lang_code"] for m in models]
     registry = RecognizerRegistry(supported_languages=langs)
     registry.load_predefined_recognizers(languages=langs, nlp_engine=nlp_engine)
+    for recognizer in build_custom_recognizers(langs):
+        registry.add_recognizer(recognizer)
     return AnalyzerEngine(nlp_engine=nlp_engine, registry=registry, supported_languages=langs)
 
 
@@ -127,7 +203,14 @@ def analyze(payload: dict) -> list:
     text = text[:MAX_TEXT_CHARS]
 
     kinds = payload.get("entities") or DEFAULT_KINDS
-    entities = sorted({KIND_TO_PRESIDIO.get(str(k).upper(), str(k).upper()) for k in kinds})
+    entities = set()
+    for k in kinds:
+        kind = str(k).upper()
+        if kind in KIND_TO_PRESIDIO_MULTI:
+            entities.update(KIND_TO_PRESIDIO_MULTI[kind])
+        else:
+            entities.add(KIND_TO_PRESIDIO.get(kind, kind))
+    entities = sorted(entities)
     min_score = payload.get("min_score")
     try:
         min_score = max(MIN_SCORE, float(min_score)) if min_score is not None else MIN_SCORE

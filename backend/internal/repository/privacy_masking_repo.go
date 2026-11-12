@@ -24,7 +24,7 @@ func NewPrivacyMaskingRepository(db *sql.DB) service.PrivacyMaskingStore {
 
 const privacyMaskingConfigColumns = `id, enabled, mask_secrets, mask_personal, masked_kinds, custom_rules,
 allow_list, kind_actions, group_id, created_at, updated_at, updated_by_user_id,
-smart_masking_enabled, smart_sidecar_url, smart_timeout_ms, smart_min_score, smart_entities`
+smart_masking_enabled, smart_sidecar_url, smart_timeout_ms, smart_min_score, smart_entities, smart_shadow_mode`
 
 // GetGlobalConfig 获取全局配置（group_id IS NULL 的那一行）
 func (r *privacyMaskingRepository) GetGlobalConfig(ctx context.Context) (*service.PrivacyMaskingConfig, error) {
@@ -58,11 +58,11 @@ func (r *privacyMaskingRepository) SaveGlobalConfig(ctx context.Context, cfg *se
 		return err
 	}
 	args := []any{cfg.Enabled, cfg.MaskSecrets, cfg.MaskPersonal, maskedKinds, customRules, allowList, kindActions, nullInt64Ptr(cfg.UpdatedByUserID),
-		cfg.SmartMaskingEnabled, cfg.SmartSidecarURL, cfg.SmartTimeoutMS, cfg.SmartMinScore, string(smartEntities)}
+		cfg.SmartMaskingEnabled, cfg.SmartSidecarURL, cfg.SmartTimeoutMS, cfg.SmartMinScore, string(smartEntities), cfg.SmartShadowMode}
 	res, err := r.db.ExecContext(ctx, `UPDATE privacy_masking_config
 SET enabled = $1, mask_secrets = $2, mask_personal = $3, masked_kinds = $4::jsonb, custom_rules = $5::jsonb,
     allow_list = $6::jsonb, kind_actions = $7::jsonb, updated_by_user_id = $8,
-    smart_masking_enabled = $9, smart_sidecar_url = $10, smart_timeout_ms = $11, smart_min_score = $12, smart_entities = $13::jsonb
+    smart_masking_enabled = $9, smart_sidecar_url = $10, smart_timeout_ms = $11, smart_min_score = $12, smart_entities = $13::jsonb, smart_shadow_mode = $14
 WHERE group_id IS NULL`, args...)
 	if err != nil {
 		return fmt.Errorf("update privacy masking config: %w", err)
@@ -72,8 +72,8 @@ WHERE group_id IS NULL`, args...)
 	}
 	if _, err := r.db.ExecContext(ctx, `INSERT INTO privacy_masking_config
 (enabled, mask_secrets, mask_personal, masked_kinds, custom_rules, allow_list, kind_actions, updated_by_user_id,
- smart_masking_enabled, smart_sidecar_url, smart_timeout_ms, smart_min_score, smart_entities)
-VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb, $8, $9, $10, $11, $12, $13::jsonb)`, args...); err != nil {
+ smart_masking_enabled, smart_sidecar_url, smart_timeout_ms, smart_min_score, smart_entities, smart_shadow_mode)
+VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb, $8, $9, $10, $11, $12, $13::jsonb, $14)`, args...); err != nil {
 		return fmt.Errorf("insert privacy masking config: %w", err)
 	}
 	return nil
@@ -323,7 +323,7 @@ func scanPrivacyMaskingConfig(row privacyMaskingRowScanner) (*service.PrivacyMas
 	)
 	if err := row.Scan(&cfg.ID, &cfg.Enabled, &cfg.MaskSecrets, &cfg.MaskPersonal, &maskedKinds, &customRules,
 		&allowList, &kindActions, &groupID, &cfg.CreatedAt, &cfg.UpdatedAt, &updatedBy,
-		&cfg.SmartMaskingEnabled, &cfg.SmartSidecarURL, &cfg.SmartTimeoutMS, &cfg.SmartMinScore, &smartEntities); err != nil {
+		&cfg.SmartMaskingEnabled, &cfg.SmartSidecarURL, &cfg.SmartTimeoutMS, &cfg.SmartMinScore, &smartEntities, &cfg.SmartShadowMode); err != nil {
 		return nil, err
 	}
 	cfg.MaskedKinds = map[string]bool{}

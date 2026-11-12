@@ -36,6 +36,7 @@ func TestPrivacyMaskingRepository_ConfigAndLogs(t *testing.T) {
 	cfg.SmartSidecarURL = "http://privacy-ner:5002"
 	cfg.SmartTimeoutMS = 120
 	cfg.SmartMinScore = 0.75
+	cfg.SmartShadowMode = true
 	cfg.SmartEntities = []string{"PERSON"}
 	require.NoError(t, repo.SaveGlobalConfig(ctx, cfg))
 
@@ -51,6 +52,7 @@ func TestPrivacyMaskingRepository_ConfigAndLogs(t *testing.T) {
 	require.Equal(t, 120, saved.SmartTimeoutMS)
 	require.InDelta(t, 0.75, saved.SmartMinScore, 1e-9)
 	require.Equal(t, []string{"PERSON"}, saved.SmartEntities)
+	require.True(t, saved.SmartShadowMode)
 
 	keyID, groupID := int64(42), int64(9)
 	now := time.Now().UTC()
@@ -142,7 +144,7 @@ func resetPrivacyMaskingFixtures(t *testing.T, ctx context.Context) {
 	require.NoError(t, err)
 	_, err = integrationDB.ExecContext(ctx, `UPDATE privacy_masking_config SET enabled = false, mask_secrets = true, mask_personal = false,
     masked_kinds = '{}', kind_actions = '{}', allow_list = '[]', custom_rules = '[]', updated_by_user_id = NULL,
-    smart_masking_enabled = false, smart_sidecar_url = '', smart_timeout_ms = 80, smart_min_score = 0.6, smart_entities = '["PERSON","LOCATION","ORG"]'
+    smart_masking_enabled = false, smart_sidecar_url = '', smart_timeout_ms = 80, smart_min_score = 0.6, smart_entities = '["PERSON","LOCATION","ORG"]', smart_shadow_mode = false
 WHERE group_id IS NULL`)
 	require.NoError(t, err)
 }

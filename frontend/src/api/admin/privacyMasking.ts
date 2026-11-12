@@ -28,6 +28,7 @@ export interface PrivacyMaskingConfig {
   smart_timeout_ms: number
   smart_min_score: number
   smart_entities: string[]
+  smart_shadow_mode: boolean
   updated_at?: string
   updated_by_user_id?: number
 }
@@ -36,7 +37,7 @@ export interface PrivacyMaskingConfig {
 export type PrivacyMaskingSource = 'rule' | 'smart'
 
 /** 智能层在该请求中的状态：'' 未启用；ok 已调用；degraded 超时/出错已跳过；unconfigured 未配置地址已跳过 */
-export type PrivacyMaskingSmartStatus = '' | 'ok' | 'degraded' | 'unconfigured'
+export type PrivacyMaskingSmartStatus = '' | 'ok' | 'shadow' | 'degraded' | 'unconfigured'
 
 export interface PrivacyMaskingDetectionSummary {
   kind: string
