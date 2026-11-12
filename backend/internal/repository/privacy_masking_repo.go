@@ -23,7 +23,8 @@ func NewPrivacyMaskingRepository(db *sql.DB) service.PrivacyMaskingStore {
 }
 
 const privacyMaskingConfigColumns = `id, enabled, mask_secrets, mask_personal, masked_kinds, custom_rules,
-allow_list, kind_actions, group_id, created_at, updated_at, updated_by_user_id`
+allow_list, kind_actions, group_id, created_at, updated_at, updated_by_user_id,
+smart_masking_enabled, smart_sidecar_url, smart_timeout_ms, smart_min_score, smart_entities, smart_shadow_mode`
 
 // GetGlobalConfig 获取全局配置（group_id IS NULL 的那一行）
 func (r *privacyMaskingRepository) GetGlobalConfig(ctx context.Context) (*service.PrivacyMaskingConfig, error) {
@@ -33,11 +34,14 @@ FROM privacy_masking_config WHERE group_id IS NULL ORDER BY id LIMIT 1`)
 	if errors.Is(err, sql.ErrNoRows) {
 		// 迁移会插入默认行；被手工删除时按默认（关闭）处理
 		return &service.PrivacyMaskingConfig{
-			MaskSecrets: true,
-			MaskedKinds: map[string]bool{},
-			CustomRules: []service.PrivacyMaskingRule{},
-			AllowList:   []string{},
-			KindActions: map[string]service.PrivacyMaskingAction{},
+			MaskSecrets:    true,
+			MaskedKinds:    map[string]bool{},
+			CustomRules:    []service.PrivacyMaskingRule{},
+			AllowList:      []string{},
+			KindActions:    map[string]service.PrivacyMaskingAction{},
+			SmartTimeoutMS: service.DefaultSmartTimeoutMS,
+			SmartMinScore:  service.DefaultSmartMinScore,
+			SmartEntities:  service.DefaultSmartEntities(),
 		}, nil
 	}
 	return cfg, err
@@ -49,10 +53,16 @@ func (r *privacyMaskingRepository) SaveGlobalConfig(ctx context.Context, cfg *se
 	if err != nil {
 		return err
 	}
-	args := []any{cfg.Enabled, cfg.MaskSecrets, cfg.MaskPersonal, maskedKinds, customRules, allowList, kindActions, nullInt64Ptr(cfg.UpdatedByUserID)}
+	smartEntities, err := json.Marshal(nonNilStrings(cfg.SmartEntities))
+	if err != nil {
+		return err
+	}
+	args := []any{cfg.Enabled, cfg.MaskSecrets, cfg.MaskPersonal, maskedKinds, customRules, allowList, kindActions, nullInt64Ptr(cfg.UpdatedByUserID),
+		cfg.SmartMaskingEnabled, cfg.SmartSidecarURL, cfg.SmartTimeoutMS, cfg.SmartMinScore, string(smartEntities), cfg.SmartShadowMode}
 	res, err := r.db.ExecContext(ctx, `UPDATE privacy_masking_config
 SET enabled = $1, mask_secrets = $2, mask_personal = $3, masked_kinds = $4::jsonb, custom_rules = $5::jsonb,
-    allow_list = $6::jsonb, kind_actions = $7::jsonb, updated_by_user_id = $8
+    allow_list = $6::jsonb, kind_actions = $7::jsonb, updated_by_user_id = $8,
+    smart_masking_enabled = $9, smart_sidecar_url = $10, smart_timeout_ms = $11, smart_min_score = $12, smart_entities = $13::jsonb, smart_shadow_mode = $14
 WHERE group_id IS NULL`, args...)
 	if err != nil {
 		return fmt.Errorf("update privacy masking config: %w", err)
@@ -61,8 +71,9 @@ WHERE group_id IS NULL`, args...)
 		return nil
 	}
 	if _, err := r.db.ExecContext(ctx, `INSERT INTO privacy_masking_config
-(enabled, mask_secrets, mask_personal, masked_kinds, custom_rules, allow_list, kind_actions, updated_by_user_id)
-VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb, $8)`, args...); err != nil {
+(enabled, mask_secrets, mask_personal, masked_kinds, custom_rules, allow_list, kind_actions, updated_by_user_id,
+ smart_masking_enabled, smart_sidecar_url, smart_timeout_ms, smart_min_score, smart_entities, smart_shadow_mode)
+VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb, $8, $9, $10, $11, $12, $13::jsonb, $14)`, args...); err != nil {
 		return fmt.Errorf("insert privacy masking config: %w", err)
 	}
 	return nil
@@ -86,14 +97,18 @@ func (r *privacyMaskingRepository) InsertLog(ctx context.Context, log *service.P
 		}
 		samples = string(encoded)
 	}
+	detections, err := json.Marshal(nonNilDetections(log.Detections))
+	if err != nil {
+		return err
+	}
 	detectedAt := log.DetectedAt
 	if detectedAt.IsZero() {
 		detectedAt = time.Now()
 	}
 	err = r.db.QueryRowContext(ctx, `INSERT INTO privacy_masking_log
 (request_id, user_id, api_key_id, group_id, detected_at, kinds, actions, total_count, masked_count,
- warned_count, blocked_count, request_blocked, value_samples, endpoint, model)
-VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9, $10, $11, $12, $13::jsonb, $14, $15)
+ warned_count, blocked_count, request_blocked, value_samples, endpoint, model, detections, smart_status)
+VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9, $10, $11, $12, $13::jsonb, $14, $15, $16::jsonb, $17)
 RETURNING id, created_at`,
 		privacyNullString(truncateString(log.RequestID, 255)),
 		log.UserID,
@@ -110,6 +125,8 @@ RETURNING id, created_at`,
 		samples,
 		privacyNullString(truncateString(log.Endpoint, 255)),
 		privacyNullString(truncateString(log.Model, 255)),
+		string(detections),
+		truncateString(log.SmartStatus, 16),
 	).Scan(&log.ID, &log.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("insert privacy masking log: %w", err)
@@ -130,6 +147,9 @@ func buildPrivacyMaskingLogWhere(filter service.PrivacyMaskingLogFilter) (string
 	}
 	if v := strings.TrimSpace(filter.Kind); v != "" {
 		add("kinds ? $%d", strings.ToUpper(v))
+	}
+	if v := strings.ToLower(strings.TrimSpace(filter.Source)); v != "" {
+		add("detections @> jsonb_build_array(jsonb_build_object('source', $%d::text))", v)
 	}
 	if v := strings.TrimSpace(filter.Model); v != "" {
 		add("model ILIKE $%d", "%"+escapeLike(v)+"%")
@@ -176,7 +196,7 @@ func (r *privacyMaskingRepository) ListLogs(ctx context.Context, filter service.
 
 	query := fmt.Sprintf(`SELECT id, COALESCE(request_id, ''), user_id, api_key_id, group_id, detected_at, kinds, actions,
 total_count, masked_count, warned_count, blocked_count, request_blocked, value_samples,
-COALESCE(endpoint, ''), COALESCE(model, ''), created_at
+COALESCE(endpoint, ''), COALESCE(model, ''), created_at, detections, smart_status
 FROM privacy_masking_log WHERE %s ORDER BY detected_at DESC, id DESC LIMIT $%d OFFSET $%d`, where, len(args)+1, len(args)+2)
 	rows, err := r.db.QueryContext(ctx, query, append(args, pageSize, (page-1)*pageSize)...)
 	if err != nil {
@@ -191,10 +211,11 @@ FROM privacy_masking_log WHERE %s ORDER BY detected_at DESC, id DESC LIMIT $%d O
 			apiKeyID, groupID sql.NullInt64
 			kinds, actions    []byte
 			samples           []byte
+			detections        []byte
 		)
 		if err := rows.Scan(&item.ID, &item.RequestID, &item.UserID, &apiKeyID, &groupID, &item.DetectedAt,
 			&kinds, &actions, &item.TotalCount, &item.MaskedCount, &item.WarnedCount, &item.BlockedCount,
-			&item.RequestBlocked, &samples, &item.Endpoint, &item.Model, &item.CreatedAt); err != nil {
+			&item.RequestBlocked, &samples, &item.Endpoint, &item.Model, &item.CreatedAt, &detections, &item.SmartStatus); err != nil {
 			return nil, 0, err
 		}
 		if apiKeyID.Valid {
@@ -210,6 +231,8 @@ FROM privacy_masking_log WHERE %s ORDER BY detected_at DESC, id DESC LIMIT $%d O
 		if len(samples) > 0 {
 			_ = json.Unmarshal(samples, &item.ValueSamples)
 		}
+		item.Detections = []service.PrivacyMaskingDetectionSummary{}
+		_ = json.Unmarshal(detections, &item.Detections)
 		logs = append(logs, item)
 	}
 	return logs, total, rows.Err()
@@ -242,7 +265,7 @@ GROUP BY COALESCE(endpoint, '') ORDER BY COUNT(*) DESC, MAX(detected_at) DESC LI
 
 // GetStats 统计概览
 func (r *privacyMaskingRepository) GetStats(ctx context.Context, since time.Time) (*service.PrivacyMaskingStats, error) {
-	stats := &service.PrivacyMaskingStats{Since: since, ByKind: map[string]int64{}}
+	stats := &service.PrivacyMaskingStats{Since: since, ByKind: map[string]int64{}, BySource: map[string]int64{}}
 	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(*) FILTER (WHERE request_blocked),
 COALESCE(SUM(total_count), 0), COALESCE(SUM(masked_count), 0), COALESCE(SUM(warned_count), 0)
 FROM privacy_masking_log WHERE detected_at >= $1`, since.UTC()).Scan(
@@ -264,7 +287,27 @@ WHERE l.detected_at >= $1 GROUP BY k.key`, since.UTC())
 		}
 		stats.ByKind[kind] = count
 	}
-	return stats, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 按命中来源（rule / smart）汇总；迁移 253 之前的日志没有 detections，不计入
+	sourceRows, err := r.db.QueryContext(ctx, `SELECT d->>'source', COALESCE(SUM((d->>'count')::bigint), 0)
+FROM privacy_masking_log l, jsonb_array_elements(l.detections) AS d
+WHERE l.detected_at >= $1 GROUP BY d->>'source'`, since.UTC())
+	if err != nil {
+		return nil, fmt.Errorf("privacy masking stats by source: %w", err)
+	}
+	defer func() { _ = sourceRows.Close() }()
+	for sourceRows.Next() {
+		var source string
+		var count int64
+		if err := sourceRows.Scan(&source, &count); err != nil {
+			return nil, err
+		}
+		stats.BySource[source] = count
+	}
+	return stats, sourceRows.Err()
 }
 
 type privacyMaskingRowScanner interface {
@@ -275,16 +318,19 @@ func scanPrivacyMaskingConfig(row privacyMaskingRowScanner) (*service.PrivacyMas
 	var (
 		cfg                                              service.PrivacyMaskingConfig
 		maskedKinds, customRules, allowList, kindActions []byte
+		smartEntities                                    []byte
 		groupID, updatedBy                               sql.NullInt64
 	)
 	if err := row.Scan(&cfg.ID, &cfg.Enabled, &cfg.MaskSecrets, &cfg.MaskPersonal, &maskedKinds, &customRules,
-		&allowList, &kindActions, &groupID, &cfg.CreatedAt, &cfg.UpdatedAt, &updatedBy); err != nil {
+		&allowList, &kindActions, &groupID, &cfg.CreatedAt, &cfg.UpdatedAt, &updatedBy,
+		&cfg.SmartMaskingEnabled, &cfg.SmartSidecarURL, &cfg.SmartTimeoutMS, &cfg.SmartMinScore, &smartEntities, &cfg.SmartShadowMode); err != nil {
 		return nil, err
 	}
 	cfg.MaskedKinds = map[string]bool{}
 	cfg.CustomRules = []service.PrivacyMaskingRule{}
 	cfg.AllowList = []string{}
 	cfg.KindActions = map[string]service.PrivacyMaskingAction{}
+	cfg.SmartEntities = []string{}
 	for _, part := range []struct {
 		raw  []byte
 		dest any
@@ -294,6 +340,7 @@ func scanPrivacyMaskingConfig(row privacyMaskingRowScanner) (*service.PrivacyMas
 		{customRules, &cfg.CustomRules, "custom_rules"},
 		{allowList, &cfg.AllowList, "allow_list"},
 		{kindActions, &cfg.KindActions, "kind_actions"},
+		{smartEntities, &cfg.SmartEntities, "smart_entities"},
 	} {
 		if len(part.raw) == 0 {
 			continue
@@ -347,4 +394,18 @@ func privacyNullString(s string) any {
 		return nil
 	}
 	return s
+}
+
+func nonNilStrings(v []string) []string {
+	if v == nil {
+		return []string{}
+	}
+	return v
+}
+
+func nonNilDetections(v []service.PrivacyMaskingDetectionSummary) []service.PrivacyMaskingDetectionSummary {
+	if v == nil {
+		return []service.PrivacyMaskingDetectionSummary{}
+	}
+	return v
 }

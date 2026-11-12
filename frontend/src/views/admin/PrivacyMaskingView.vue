@@ -58,11 +58,28 @@
             </div>
           </div>
 
+          <!-- 配合说明：规则层（L1）× 智能层（L2） -->
+          <div class="card space-y-3 p-6">
+            <h2 class="text-base font-semibold text-gray-900 dark:text-white">
+              {{ t('admin.privacyMasking.cooperation.title') }}
+            </h2>
+            <ol class="list-decimal space-y-1.5 pl-5 text-sm text-gray-600 dark:text-gray-300">
+              <li v-for="step in cooperationSteps" :key="step">
+                {{ t(`admin.privacyMasking.cooperation.${step}`) }}
+              </li>
+            </ol>
+          </div>
+
           <!-- 基础配置 -->
           <div class="card space-y-4 p-6">
-            <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
-              {{ t('admin.privacyMasking.basic.title') }}
-            </h2>
+            <div class="flex items-center gap-2">
+              <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
+                {{ t('admin.privacyMasking.basic.title') }}
+              </h2>
+              <span class="rounded-full bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-700 dark:bg-sky-900/30 dark:text-sky-300">
+                  {{ t('admin.privacyMasking.layers.ruleBadge') }}
+                </span>
+            </div>
             <div class="space-y-3">
               <label class="flex items-start gap-3">
                 <input
@@ -100,9 +117,14 @@
           <!-- 每种类型的检测开关与动作 -->
           <div class="card space-y-4 p-6">
             <div>
-              <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
-                {{ t('admin.privacyMasking.actions.title') }}
-              </h2>
+              <div class="flex items-center gap-2">
+                <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
+                  {{ t('admin.privacyMasking.actions.title') }}
+                </h2>
+                <span class="rounded-full bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-700 dark:bg-sky-900/30 dark:text-sky-300">
+                    {{ t('admin.privacyMasking.layers.ruleBadge') }}
+                  </span>
+              </div>
               <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
                 {{ t('admin.privacyMasking.actions.description') }}
               </p>
@@ -139,9 +161,14 @@
           <!-- 白名单 -->
           <div class="card space-y-4 p-6">
             <div>
-              <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
-                {{ t('admin.privacyMasking.allowList.title') }}
-              </h2>
+              <div class="flex items-center gap-2">
+                <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
+                  {{ t('admin.privacyMasking.allowList.title') }}
+                </h2>
+                <span class="rounded-full bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-700 dark:bg-sky-900/30 dark:text-sky-300">
+                    {{ t('admin.privacyMasking.layers.ruleBadge') }}
+                  </span>
+              </div>
               <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
                 {{ t('admin.privacyMasking.allowList.description') }}
               </p>
@@ -157,9 +184,14 @@
           <!-- 自定义规则 -->
           <div class="card space-y-4 p-6">
             <div>
-              <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
-                {{ t('admin.privacyMasking.customRules.title') }}
-              </h2>
+              <div class="flex items-center gap-2">
+                <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
+                  {{ t('admin.privacyMasking.customRules.title') }}
+                </h2>
+                <span class="rounded-full bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-700 dark:bg-sky-900/30 dark:text-sky-300">
+                    {{ t('admin.privacyMasking.layers.ruleBadge') }}
+                  </span>
+              </div>
               <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
                 {{ t('admin.privacyMasking.customRules.description') }}
               </p>
@@ -195,6 +227,131 @@
             </div>
           </div>
 
+          <!-- 智能检测（Presidio 旁路，灰度功能） -->
+          <div class="card space-y-4 border border-dashed border-gray-300 bg-gray-50/60 p-6 dark:border-dark-600 dark:bg-dark-800/40">
+            <div class="flex items-start justify-between gap-4">
+              <div>
+                <div class="flex items-center gap-2">
+                  <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
+                    {{ t('admin.privacyMasking.smart.title') }}
+                  </h2>
+                  <span class="rounded-full bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-700 dark:bg-violet-900/30 dark:text-violet-300">
+                    {{ t('admin.privacyMasking.layers.smartBadge') }}
+                  </span>
+                  <span class="rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-gray-600 dark:bg-dark-600 dark:text-gray-300">
+                    {{ t('admin.privacyMasking.smart.optionalBadge') }}
+                  </span>
+                  <span class="rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-gray-600 dark:bg-dark-600 dark:text-gray-300">
+                    {{ t('admin.privacyMasking.smart.badge') }}
+                  </span>
+                </div>
+                <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                  {{ t('admin.privacyMasking.smart.description') }}
+                </p>
+                <!-- 旁路连接状态与「启用」开关相互独立：开关决定是否调用，状态只反映最近一次连接测试 -->
+                <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                  <span class="text-gray-500 dark:text-gray-400">{{ t('admin.privacyMasking.smart.status.label') }}</span>
+                  <span class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium" :class="smartStatusPill.class">
+                    <span class="h-1.5 w-1.5 rounded-full" :class="smartStatusPill.dot"></span>
+                    {{ smartStatusPill.text }}
+                  </span>
+                  <span class="text-gray-400">{{ t('admin.privacyMasking.smart.status.independent') }}</span>
+                </div>
+              </div>
+              <label class="relative inline-flex shrink-0 cursor-pointer items-center">
+                <input v-model="config.smart_masking_enabled" type="checkbox" class="peer sr-only" />
+                <div
+                  class="peer h-6 w-11 rounded-full bg-gray-200 after:absolute after:left-[2px] after:top-[2px] after:h-5 after:w-5 after:rounded-full after:border after:border-gray-300 after:bg-white after:transition-all after:content-[''] peer-checked:bg-primary-600 peer-checked:after:translate-x-full peer-checked:after:border-white peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-primary-300 dark:bg-gray-700 dark:peer-focus:ring-primary-800"
+                ></div>
+              </label>
+            </div>
+
+            <label class="flex items-start gap-3 rounded-lg border border-violet-200 bg-violet-50/50 p-3 dark:border-violet-900/40 dark:bg-violet-950/20">
+              <input
+                v-model="config.smart_shadow_mode"
+                type="checkbox"
+                class="mt-1 h-4 w-4 rounded border-gray-300 text-violet-600 focus:ring-violet-500"
+              />
+              <div>
+                <div class="text-sm font-medium text-gray-900 dark:text-white">
+                  {{ t('admin.privacyMasking.smart.shadow.title') }}
+                </div>
+                <div class="text-xs text-gray-500 dark:text-gray-400">
+                  {{ t('admin.privacyMasking.smart.shadow.description') }}
+                </div>
+              </div>
+            </label>
+
+            <div class="grid gap-4 md:grid-cols-3">
+              <div class="md:col-span-3">
+                <label class="input-label">{{ t('admin.privacyMasking.smart.url') }}</label>
+                <div class="flex flex-wrap gap-3">
+                  <input
+                    v-model.trim="config.smart_sidecar_url"
+                    type="text"
+                    class="input min-w-[260px] flex-1 font-mono text-sm"
+                    placeholder="http://privacy-ner:5002"
+                  />
+                  <button type="button" class="btn btn-secondary" :disabled="smartChecking" @click="checkSmartSidecar">
+                    {{ smartChecking ? t('admin.privacyMasking.smart.checking') : t('admin.privacyMasking.smart.check') }}
+                  </button>
+                </div>
+                <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.privacyMasking.smart.urlHint') }}</p>
+                <p
+                  v-if="smartCheckResult"
+                  class="mt-1 text-xs"
+                  :class="smartCheckResult.ok ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'"
+                >
+                  {{
+                    smartCheckResult.ok
+                      ? t('admin.privacyMasking.smart.checkOk', { url: smartCheckResult.url, ms: smartCheckResult.latency_ms })
+                      : t('admin.privacyMasking.smart.checkFailed', { error: smartCheckResult.error || '' })
+                  }}
+                </p>
+              </div>
+              <div>
+                <label class="input-label">{{ t('admin.privacyMasking.smart.timeout') }}</label>
+                <input v-model.number="config.smart_timeout_ms" type="number" min="10" max="5000" step="10" class="input" />
+                <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.privacyMasking.smart.timeoutHint') }}</p>
+              </div>
+              <div>
+                <label class="input-label">{{ t('admin.privacyMasking.smart.minScore') }}</label>
+                <input v-model.number="config.smart_min_score" type="number" min="0" max="1" step="0.05" class="input" />
+                <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.privacyMasking.smart.minScoreHint') }}</p>
+              </div>
+            </div>
+
+            <div>
+              <div class="input-label">{{ t('admin.privacyMasking.smart.entities') }}</div>
+              <div class="divide-y divide-gray-100 dark:divide-dark-700">
+                <div
+                  v-for="kind in smartKinds"
+                  :key="kind"
+                  class="flex flex-wrap items-center justify-between gap-3 py-3"
+                >
+                  <label class="flex items-start gap-3">
+                    <input
+                      type="checkbox"
+                      class="mt-1 h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+                      :checked="config.smart_entities.includes(kind)"
+                      @change="toggleSmartEntity(kind, ($event.target as HTMLInputElement).checked)"
+                    />
+                    <div>
+                      <div class="text-sm font-medium text-gray-900 dark:text-white">{{ kindLabel(kind) }}</div>
+                      <div class="text-xs text-gray-500 dark:text-gray-400">
+                        {{ t(`admin.privacyMasking.actions.kinds.${kind}.description`) }}
+                      </div>
+                    </div>
+                  </label>
+                  <div class="w-40">
+                    <Select v-model="config.kind_actions[kind]" :options="actionOptions" />
+                  </div>
+                </div>
+              </div>
+            </div>
+            <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.privacyMasking.smart.fallbackHint') }}</p>
+          </div>
+
           <div class="flex justify-end gap-3">
             <button type="button" class="btn btn-secondary" :disabled="saving" @click="loadConfig">
               {{ t('common.reset') }}
@@ -221,6 +378,17 @@
             <div class="text-xs text-gray-500 dark:text-gray-400">{{ card.label }}</div>
             <div class="mt-1 text-2xl font-semibold" :class="card.class">{{ card.value }}</div>
           </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+          <span>{{ t('admin.privacyMasking.logs.stats.bySource') }}</span>
+          <span
+            v-for="source in sourceKeys"
+            :key="source"
+            class="inline-flex items-center rounded-full px-2 py-0.5 font-medium"
+            :class="sourceBadgeClass(source)"
+          >
+            {{ sourceLabel(source) }} {{ stats?.by_source?.[source] ?? 0 }}
+          </span>
         </div>
 
         <!-- 按 API 接口聚合：点击行即按该接口过滤 -->
@@ -281,6 +449,10 @@
                   <div class="w-full sm:w-auto sm:min-w-[150px]">
                     <label class="input-label">{{ t('admin.privacyMasking.logs.filters.kind') }}</label>
                     <Select v-model="filters.kind" :options="kindOptions" @change="search" />
+                  </div>
+                  <div class="w-full sm:w-auto sm:min-w-[150px]">
+                    <label class="input-label">{{ t('admin.privacyMasking.logs.filters.source') }}</label>
+                    <Select v-model="filters.source" :options="sourceOptions" @change="search" />
                   </div>
                   <div class="w-full sm:w-auto sm:min-w-[130px]">
                     <label class="input-label">{{ t('admin.privacyMasking.logs.filters.result') }}</label>
@@ -354,8 +526,38 @@
                 </div>
               </template>
 
+              <template #cell-source="{ row }">
+                <div class="flex max-w-[160px] flex-wrap gap-1">
+                  <span
+                    v-for="source in rowSources(row)"
+                    :key="source"
+                    class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
+                    :class="sourceBadgeClass(source)"
+                  >
+                    {{ sourceLabel(source) }}
+                  </span>
+                  <span
+                    v-if="row.smart_status === 'degraded' || row.smart_status === 'unconfigured'"
+                    class="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-900/30 dark:text-amber-300"
+                  >
+                    {{ t(`admin.privacyMasking.logs.smartStatus.${row.smart_status}`) }}
+                  </span>
+                </div>
+              </template>
+
               <template #cell-kinds="{ row }">
-                <div class="flex max-w-xs flex-wrap gap-1">
+                <div v-if="row.detections?.length" class="flex max-w-xs flex-wrap gap-1">
+                  <span
+                    v-for="d in row.detections"
+                    :key="`${d.source}-${d.kind}`"
+                    class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium"
+                    :class="[actionBadgeClass(d.action), d.source === 'smart' ? 'ring-1 ring-violet-400' : '']"
+                    :title="actionLabel(d.action)"
+                  >
+                    <span class="opacity-70">{{ sourceLabel(d.source) }}·</span>{{ kindLabel(d.kind) }}<span class="opacity-70">×{{ d.count }}</span>
+                  </span>
+                </div>
+                <div v-else class="flex max-w-xs flex-wrap gap-1">
                   <span
                     v-for="(count, kind) in row.kinds"
                     :key="kind"
@@ -462,6 +664,8 @@ import {
   type PrivacyMaskingConfig,
   type PrivacyMaskingEndpointSummary,
   type PrivacyMaskingLog,
+  type PrivacyMaskingSmartCheckResult,
+  type PrivacyMaskingSource,
   type PrivacyMaskingStats
 } from '@/api/admin'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -483,6 +687,11 @@ type TabValue = 'rules' | 'logs'
 
 // 内置规则支持的类型（ID_NUMBER 暂无内置规则，CUSTOM 由自定义规则产生）
 const builtinKinds = ['API_KEY', 'PRIVATE_KEY', 'TOKEN', 'PASSWORD', 'EMAIL', 'PHONE', 'CREDIT_CARD']
+// 智能检测（Presidio 旁路）可识别的实体类型
+const smartKinds = ['PERSON', 'LOCATION', 'ORG', 'EMAIL', 'PHONE', 'CREDIT_CARD', 'ID_NUMBER', 'NRP', 'DATE_TIME', 'IP_ADDRESS', 'IBAN', 'URL']
+const DEFAULT_SMART_ENTITIES = ['PERSON', 'LOCATION', 'ORG', 'EMAIL', 'PHONE', 'CREDIT_CARD', 'ID_NUMBER']
+const cooperationSteps = ['step1', 'step2', 'step3', 'step4', 'step5', 'step6', 'step7']
+const sourceKeys: PrivacyMaskingSource[] = ['rule', 'smart']
 
 const tabs = computed<{ value: TabValue; label: string }[]>(() => [
   { value: 'rules', label: t('admin.privacyMasking.tabs.rules') },
@@ -511,7 +720,13 @@ function emptyConfig(): PrivacyMaskingConfig {
     masked_kinds: {},
     custom_rules: [],
     allow_list: [],
-    kind_actions: {}
+    kind_actions: {},
+    smart_masking_enabled: false,
+    smart_sidecar_url: '',
+    smart_timeout_ms: 80,
+    smart_min_score: 0.6,
+    smart_entities: [...DEFAULT_SMART_ENTITIES],
+    smart_shadow_mode: false
   }
 }
 
@@ -527,8 +742,9 @@ function normalizeConfig(raw: PrivacyMaskingConfig): PrivacyMaskingConfig {
   cfg.kind_actions = { ...(raw.kind_actions || {}) }
   cfg.custom_rules = [...(raw.custom_rules || [])]
   cfg.allow_list = [...(raw.allow_list || [])]
+  cfg.smart_entities = [...(raw.smart_entities ?? DEFAULT_SMART_ENTITIES)]
   // 未配置的类型默认“脱敏”，让下拉框有明确取值
-  for (const kind of builtinKinds) {
+  for (const kind of [...builtinKinds, ...smartKinds]) {
     if (!cfg.kind_actions[kind]) cfg.kind_actions[kind] = 'mask'
   }
   return cfg
@@ -539,6 +755,8 @@ async function loadConfig() {
   try {
     config.value = normalizeConfig(await adminAPI.privacyMasking.getConfig())
     allowListText.value = config.value.allow_list.join('\n')
+    smartCheckResult.value = null
+    if (config.value.smart_masking_enabled || config.value.smart_sidecar_url) checkSmartSidecar()
   } catch (err: any) {
     appStore.showError(err?.message || t('admin.privacyMasking.messages.loadError'))
   } finally {
@@ -577,6 +795,44 @@ function toggleKind(kind: string, enabled: boolean) {
   }
 }
 
+function toggleSmartEntity(kind: string, enabled: boolean) {
+  const set = new Set(config.value.smart_entities)
+  if (enabled) set.add(kind)
+  else set.delete(kind)
+  config.value.smart_entities = smartKinds.filter((k) => set.has(k))
+}
+
+const smartChecking = ref(false)
+const smartCheckResult = ref<PrivacyMaskingSmartCheckResult | null>(null)
+
+async function checkSmartSidecar() {
+  smartChecking.value = true
+  try {
+    smartCheckResult.value = await adminAPI.privacyMasking.checkSmartSidecar(config.value.smart_sidecar_url)
+  } catch (err: any) {
+    smartCheckResult.value = { ok: false, url: config.value.smart_sidecar_url, latency_ms: 0, error: err?.message || String(err) }
+  } finally {
+    smartChecking.value = false
+  }
+}
+
+const smartStatusPill = computed(() => {
+  const r = smartCheckResult.value
+  if (smartChecking.value) {
+    return { text: t('admin.privacyMasking.smart.checking'), class: 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300', dot: 'bg-gray-400' }
+  }
+  if (!r) {
+    return { text: t('admin.privacyMasking.smart.status.unknown'), class: 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300', dot: 'bg-gray-400' }
+  }
+  if (r.ok) {
+    return { text: t('admin.privacyMasking.smart.status.ok', { ms: r.latency_ms }), class: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300', dot: 'bg-green-500' }
+  }
+  if (!r.url) {
+    return { text: t('admin.privacyMasking.smart.status.unconfigured'), class: 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300', dot: 'bg-amber-500' }
+  }
+  return { text: t('admin.privacyMasking.smart.status.failed'), class: 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300', dot: 'bg-red-500' }
+})
+
 function addCustomRule() {
   config.value.custom_rules.push({ pattern: '', kind: 'CUSTOM', action: 'mask' })
 }
@@ -599,6 +855,7 @@ const filters = reactive({
   endpoint: '',
   kind: '',
   blocked: '',
+  source: '',
   model: '',
   user_id: '',
   api_key_id: ''
@@ -643,7 +900,12 @@ const endpointOptions = computed(() => {
 
 const kindOptions = computed(() => [
   { value: '', label: t('admin.privacyMasking.logs.filters.all') },
-  ...[...builtinKinds, 'CUSTOM'].map((kind) => ({ value: kind, label: kindLabel(kind) }))
+  ...[...builtinKinds, ...smartKinds, 'CUSTOM'].map((kind) => ({ value: kind, label: kindLabel(kind) }))
+])
+
+const sourceOptions = computed(() => [
+  { value: '', label: t('admin.privacyMasking.logs.filters.allSources') },
+  ...sourceKeys.map((source) => ({ value: source, label: t(`admin.privacyMasking.layers.${source}L${source === 'rule' ? 1 : 2}`) }))
 ])
 
 const blockedOptions = computed(() => [
@@ -656,6 +918,7 @@ const columns = computed<Column[]>(() => [
   { key: 'detected_at', label: t('admin.privacyMasking.logs.columns.time') },
   { key: 'endpoint', label: t('admin.privacyMasking.logs.columns.endpoint') },
   { key: 'caller', label: t('admin.privacyMasking.logs.columns.caller') },
+  { key: 'source', label: t('admin.privacyMasking.logs.columns.source') },
   { key: 'kinds', label: t('admin.privacyMasking.logs.columns.kinds') },
   { key: 'counts', label: t('admin.privacyMasking.logs.columns.action') },
   { key: 'request_blocked', label: t('admin.privacyMasking.logs.columns.status') },
@@ -692,6 +955,22 @@ const statCards = computed(() => [
 function kindLabel(kind: string): string {
   const key = `admin.privacyMasking.actions.kinds.${kind}.label`
   return te(key) ? t(key) : kind
+}
+
+function sourceLabel(source: string): string {
+  return source === 'smart' ? t('admin.privacyMasking.layers.smart') : t('admin.privacyMasking.layers.rule')
+}
+
+function sourceBadgeClass(source: string): string {
+  return source === 'smart'
+    ? 'bg-violet-100 text-violet-700 dark:bg-violet-900/30 dark:text-violet-300'
+    : 'bg-sky-100 text-sky-700 dark:bg-sky-900/30 dark:text-sky-300'
+}
+
+// 迁移 253 之前的日志没有 detections，按规则层处理
+function rowSources(row: PrivacyMaskingLog): PrivacyMaskingSource[] {
+  if (!row.detections?.length) return ['rule']
+  return sourceKeys.filter((source) => row.detections!.some((d) => d.source === source))
 }
 
 function actionLabel(action?: PrivacyMaskingAction): string {
@@ -764,6 +1043,7 @@ async function fetchLogs() {
       endpoint: filters.endpoint || undefined,
       kind: filters.kind || undefined,
       blocked: filters.blocked || undefined,
+      source: (filters.source || undefined) as PrivacyMaskingSource | undefined,
       model: filters.model || undefined,
       user_id: positiveInt(filters.user_id),
       api_key_id: positiveInt(filters.api_key_id),
@@ -808,7 +1088,7 @@ function selectEndpoint(endpoint: string) {
 }
 
 function resetFilters() {
-  Object.assign(filters, { endpoint: '', kind: '', blocked: '', model: '', user_id: '', api_key_id: '' })
+  Object.assign(filters, { endpoint: '', kind: '', blocked: '', source: '', model: '', user_id: '', api_key_id: '' })
   timeRange.value = '24h'
   refreshAll()
 }

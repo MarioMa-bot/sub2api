@@ -22,12 +22,33 @@ export interface PrivacyMaskingConfig {
   custom_rules: PrivacyMaskingRule[]
   allow_list: string[]
   kind_actions: Record<string, PrivacyMaskingAction>
+  // 智能脱敏（Presidio 旁路）：超时或不可用时自动降级为仅规则脱敏
+  smart_masking_enabled: boolean
+  smart_sidecar_url: string
+  smart_timeout_ms: number
+  smart_min_score: number
+  smart_entities: string[]
+  smart_shadow_mode: boolean
   updated_at?: string
   updated_by_user_id?: number
 }
 
+/** 命中来源：rule = 规则层（L1），smart = 智能层（L2，Presidio 旁路） */
+export type PrivacyMaskingSource = 'rule' | 'smart'
+
+/** 智能层在该请求中的状态：'' 未启用；ok 已调用；degraded 超时/出错已跳过；unconfigured 未配置地址已跳过 */
+export type PrivacyMaskingSmartStatus = '' | 'ok' | 'shadow' | 'degraded' | 'unconfigured'
+
+export interface PrivacyMaskingDetectionSummary {
+  kind: string
+  source: PrivacyMaskingSource
+  count: number
+  action: PrivacyMaskingAction
+}
+
 export interface PrivacyMaskingValueSample {
   kind: string
+  source?: PrivacyMaskingSource
   prefix: string
   length: number
 }
@@ -47,6 +68,8 @@ export interface PrivacyMaskingLog {
   blocked_count: number
   request_blocked: boolean
   value_samples?: PrivacyMaskingValueSample[]
+  detections?: PrivacyMaskingDetectionSummary[]
+  smart_status?: PrivacyMaskingSmartStatus
   endpoint?: string
   model?: string
   created_at: string
@@ -57,6 +80,7 @@ export interface PrivacyMaskingLogQuery {
   page_size?: number
   endpoint?: string
   kind?: string
+  source?: PrivacyMaskingSource
   model?: string
   user_id?: number
   api_key_id?: number
@@ -84,6 +108,7 @@ export interface PrivacyMaskingStats {
   masked_count: number
   warned_count: number
   by_kind: Record<string, number>
+  by_source?: Record<string, number>
 }
 
 export async function getConfig(): Promise<PrivacyMaskingConfig> {
@@ -114,12 +139,26 @@ export async function getStats(since?: string): Promise<PrivacyMaskingStats> {
   return data
 }
 
+export interface PrivacyMaskingSmartCheckResult {
+  ok: boolean
+  url: string
+  latency_ms: number
+  error?: string
+}
+
+/** 检测智能脱敏旁路是否可达；url 为空时检测已保存的地址（或环境变量） */
+export async function checkSmartSidecar(url?: string): Promise<PrivacyMaskingSmartCheckResult> {
+  const { data } = await apiClient.post('/admin/privacy-masking/smart/check', { url: url || '' })
+  return data
+}
+
 export const privacyMaskingAPI = {
   getConfig,
   updateConfig,
   listLogs,
   listEndpoints,
-  getStats
+  getStats,
+  checkSmartSidecar
 }
 
 export default privacyMaskingAPI
